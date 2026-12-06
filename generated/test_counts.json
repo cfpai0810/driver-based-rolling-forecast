@@ -1,6 +1,6 @@
 {
   "written_by": "tests/conftest.py, after a full, passing run of the whole suite",
-  "total": 501,
+  "total": 503,
   "by_file": {
     "tests/test_checks.py": 221,
     "tests/test_counts.py": 15,
@@ -8,13 +8,14 @@
     "tests/test_hashing.py": 3,
     "tests/test_pipeline.py": 169,
     "tests/test_signoff.py": 9,
-    "tests/test_step9.py": 70
+    "tests/test_step9.py": 72
   },
   "by_class": {
     "Test9aTheModel": 32,
     "Test9bTheCheck": 8,
     "Test9cHashes": 7,
     "Test9dSuiteAndCI": 2,
+    "Test9dTheRealKeyCheck": 2,
     "Test9eDocs": 2,
     "TestAuditRecord": 3,
     "TestCACDriven": 3,

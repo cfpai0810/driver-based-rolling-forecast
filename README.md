@@ -31,8 +31,8 @@ off in the page's Sign-off section.
 **Outputs:** a text commentary, a chart-led A4 PDF report with quarterly
 and monthly P&L tables, and a detailed P&L CSV export.
 
-**Audit trail:** dual input hashes, the seasonality basis, and all three
-output paths recorded on every run.
+**Audit trail:** the SHA-256 of every input file, the seasonality basis,
+the figure check's flags, and all three output paths recorded on every run.
 
 The data in this repository is illustrative sample data for a fictional entity.
 
@@ -43,10 +43,52 @@ The data in this repository is illustrative sample data for a fictional entity.
 Python produces every reported figure; the model writes the wording around it.
 
 Every figure in the forecast tables and the CSV is traceable to a specific
-calculation, not to the language model. This version does not check the
-numbers in the model's wording, so read the tables for figures. The split
-matters because language models are reliable at language and unreliable at
-multi-step calculation.
+calculation, not to the language model. The figure check reads the numbers
+and direction words in the model's wording against those calculations and
+flags what they do not support. The split matters because language models
+are reliable at language and unreliable at multi-step calculation.
+
+---
+
+## The model and the figure check
+
+**The model.** The app calls `claude-sonnet-5-5`, effort medium, through one
+function, `src/model_call.py`, which makes every model call. A reply is read
+by its stop reason first: a refusal, a reply cut off at the token limit, or a
+reply with no text shows one plain line and none of its text. The cost
+estimate uses the rates of the model that served the run, read from
+Anthropic's pricing page on 6 December 2026: `claude-sonnet-5-5` at USD 2 per
+million input tokens and USD 10 per million output tokens. The worked example
+was written by `claude-sonnet-4-6` and is costed at that model's rates, USD 3
+and USD 15, so its cost line reads as before.
+
+**The figure check.** Every commentary the model writes, live or in the
+worked example, passes through the figure check before it is shown. It is
+P7's check, byte for byte (`src/checks.py`). It reads every number written in
+digits, with its units and sign, and the direction words (rose, fell,
+favourable, adverse, offset and their kin), and compares them with the
+figures Python computed for the run (`src/figures.py`). It flags for the
+reviewer and never blocks: the text is never changed. The flags appear under
+the commentary in a box headed "Figures and words to check", after the text
+on the command line, in a section of a new PDF, in the audit line as
+`figure_check` with `checks_sha256`, and in the sign-off record as
+`acknowledged_flags`. The committed sample PDF is a record and stays as it
+was.
+
+Its limits, each in one sentence:
+
+- Numbers spelt out in words are not read.
+- A number binds to the nearest figure name in its clause: in the worked
+  example, "COGS tracks revenue at a fixed 41.8% margin, producing EUR
+  3,549,185" is flagged because both numbers bind to "revenue".
+- Offset words need a favourable and an adverse movement, so "9 planned hires
+  offset by 6 departures" is flagged.
+- A forecast has no budget, last year or forecast to compare against, so the
+  check reads direction words but cannot judge them here.
+
+On the worked example the check also flags "10%", "EUR 280,000" and "EUR
+163,000". The model computed these itself, and they are wrong: 10% growth
+instead of 12% lowers H2 revenue by EUR 151,623 and EBIT by EUR 88,244.
 
 ---
 
@@ -136,9 +178,9 @@ export.
 
 ## Human sign-off
 
-When a run raises data flags, truncates, or returns an unusually short
-response, the audit log sets `requires_review` to `true` and the pipeline
-prints a review warning. After a person has checked the output, record the
+When a run raises data flags or returns an unusually short response, the
+audit log sets `requires_review` to `true` and the pipeline prints a review
+warning. After a person has checked the output, record the
 sign-off with:
 
 ```bash
@@ -146,7 +188,9 @@ python review.py "Your Name"
 ```
 
 This marks the most recent run as reviewed and records the reviewer name and a
-timestamp back into the audit log. The AI does the heavy lifting; the person
+timestamp back into the audit log, with every figure-check flag acknowledged
+(`acknowledged_flags`) and `signed_text_sha256`, the hash of the commentary
+signed. The AI does the heavy lifting; the person
 stays accountable for what goes to the board.
 
 On the web, the Forecast page ends with a Sign-off section once the forecast
@@ -154,8 +198,10 @@ has commentary. It lists the reasons for review as outstanding items; the
 reviewer types a name and the word SIGN, and the result becomes FINAL: the PDF
 carries "FINAL: signed off by NAME on D Month YYYY at HH:MM UTC" near the top
 (a DRAFT carries "DRAFT: not signed off"), and the run's row in the session
-audit carries the sign-off. A re-forecast that changes the figures, or new
-commentary, is a new DRAFT.
+audit carries the sign-off, with the flags it acknowledges
+(`acknowledged_flags`), the run's `input_files` and `signed_text_sha256`, the
+SHA-256 of the exact commentary signed. A re-forecast that changes the
+figures, or new commentary, is a new DRAFT.
 The name and time are kept for the session only: they are not stored on the
 server, and the name is not verified. The rule lives in `src/signoff.py`,
 shared word for word across the series.
@@ -187,7 +233,7 @@ pip install -r requirements.txt
 Add your Anthropic API key to a `.env` file:
 
 ```
-ANTHROPIC_API_KEY=sk-ant-your-key-here
+ANTHROPIC_API_KEY=your-key-here
 ```
 
 Run:
@@ -216,6 +262,11 @@ src/
   step3_ai_engine.py             Build prompts, call Claude
   step4_output_writer.py         Text, PDF, CSV, audit log
   signoff.py                     The sign-off rule: a named reviewer types SIGN (DRAFT or FINAL)
+  model_call.py                  The one function that calls the model
+  checks.py                      The figure check, P7's, byte for byte
+  figures.py                     The figures and labels a run's text is checked against
+  hashing.py                     The one hash of an input file, P7's, byte for byte
+  lineage.py                     The input files a run read, and the text signed
 
 streamlit_app/
   Home.py                        App shell and landing page
@@ -241,13 +292,25 @@ docs/
 
 output/                          Generated files (gitignored)
 tests/
-  test_pipeline.py               169 tests
-  test_signoff.py                9 tests: the sign-off rule
+  conftest.py                    The network guard and the generated test count
+  test_pipeline.py               The pipeline, the pages and the review fixes
+  test_signoff.py                The sign-off rule
+  test_checks.py                 The figure check (P7's tests, byte for byte)
+  test_hashing.py                The file hash (P7's tests, byte for byte)
+  test_step9.py                  The model, the figure check and the hashes
+  test_guard.py                  The network guard
+  test_counts.py                 The generated test count
 ```
 
 ---
 
 ## Audit trail
+
+Every run hashes each of its five input files from its raw bytes (SHA-256,
+`src/hashing.py`, P7's) and records them as `input_files`. The CSV export
+carries them in full after the table, a new PDF prints the first 12
+characters of each, and the sign-off record holds the same `input_files` with
+`signed_text_sha256`, so a signed result names the inputs it came from.
 
 Every run appends one record to `output/audit_log.jsonl`:
 
@@ -268,7 +331,16 @@ Every run appends one record to `output/audit_log.jsonl`:
   "output_file":     "output/forecast_commentary_2026-07-08.txt",
   "pdf_file":        "output/forecast_commentary_2026-07-08.pdf",
   "csv_file":        "output/forecast_pnl_2026-07-08.csv",
-  "model":           "claude-sonnet-4-6",
+  "model":           "claude-sonnet-5-5",
+  "effort":          "medium",
+  "input_files":     {"data/actuals_ytd.csv": "e7bb8224d1e8...",
+                      "data/driver_table.csv": "6439e704a7a4...",
+                      "data/operational_actuals.csv": "7ecf6a5ed867...",
+                      "data/headcount_schedule.csv": "5a678397460f...",
+                      "data/customer_targets.csv": "5098cbc160cf..."},
+  "commentary_sha256": "...",
+  "figure_check":    [],
+  "checks_sha256":   "cf4b2daa5505...",
   "input_tokens":    1895,
   "output_tokens":   1157,
   "stop_reason":     "end_turn",
@@ -287,12 +359,24 @@ so any run is fully reproducible.
 
 ## Test suite
 
-178 tests, no real API calls:
+<!-- test-count: written by tests/conftest.py after a full, passing run, from generated/test_counts.json; never typed -->
+The suite has **501 tests**, counted by its last full, passing run (`generated/test_counts.json`).
+<!-- /test-count -->
+
+The suite blocks every connection that leaves this machine, including during
+imports and fixtures. Connections to localhost are allowed for local stand-in
+servers. No test makes a real API call: a fake client plays the model, with
+every reply kind on both call paths.
 
 ```bash
 pip install -r requirements-dev.txt
-pytest tests -v
+python -m pytest
 ```
+
+A full, passing run writes the count above and `generated/test_counts.json`;
+when tests are added or removed, run `python -m pytest --update-counts` once.
+CI runs the suite on Python 3.13 and 3.14 on every push and pull request,
+installed from the lock files (`.github/workflows/tests.yml`).
 
 The tests cover data loading, seasonal derivation, all six driver methods,
 the P&L roll-up, validation flags, output writing with the audit trail,

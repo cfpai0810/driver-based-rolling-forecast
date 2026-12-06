@@ -21,6 +21,7 @@ from streamlit_app.lib.theme import inject_css, header_html
 from streamlit_app.lib.governance_flow import governance_flow_html
 from streamlit_app.lib.governance_lifecycle import governance_lifecycle_html
 from streamlit_app.lib.pipeline_flow import pipeline_flow_html
+from config import EFFORT, MODEL, MODEL_RATES_USD_PER_MTOK
 
 st.markdown(inject_css(), unsafe_allow_html=True)
 
@@ -48,8 +49,10 @@ st.write(
     "plain words, but it is not a calculator and it is not asked to be one. "
     "Every figure in the KPI tiles, the chart and the P&L table is computed "
     "by deterministic Python code, the same way a spreadsheet would, and the "
-    "same inputs always produce the same output. This version does not check "
-    "the numbers in the model's wording, so read the table for figures.")
+    "same inputs always produce the same output. The figure check reads the "
+    "numbers and direction words in the model's wording against those figures "
+    "and flags what they do not support, under a box headed Figures and words "
+    "to check.")
 
 st.markdown("**The work happens in separated layers, and you open and close "
             "every one.**")
@@ -64,10 +67,12 @@ st.write(
 st.markdown("**Every commentary run leaves a record.**")
 st.write(
     "Each commentary run is recorded in the session audit trail with a "
-    "fingerprint of the exact P&L, the effective drivers, dual hashes of the "
-    "input files, token counts, cost, and whether review was recommended; "
-    "once a reviewer signs it off, the run's record also carries the name, "
-    "the time and what was outstanding at sign-off. A re-forecast without "
+    "fingerprint of the exact P&L, the effective drivers, the SHA-256 of each "
+    "of the five input files, the figure check's flags, token counts, cost, "
+    "and whether review was recommended; once a reviewer signs it off, the "
+    "run's record also carries the name, the time, what was outstanding at "
+    "sign-off, every flag acknowledged, the input files and the SHA-256 of the "
+    "exact commentary signed. A re-forecast without "
     "commentary is not recorded. The point is that a "
     "forecast is reproducible and reviewable after the fact, which is what a "
     "finance function needs before it will rely on any tool.")
@@ -118,6 +123,48 @@ st.write(
     "model is not asked to calculate: Python produces every figure in the "
     "table.")
 
+st.markdown("**The model and the figure check.**")
+_RATE_IN, _RATE_OUT = MODEL_RATES_USD_PER_MTOK[MODEL]
+st.write(
+    "The commentary comes from {model}, run at effort {effort}, through one "
+    "function that makes every model call. A reply is read by its stop reason "
+    "first: a refusal, a reply cut off at the token limit, or a reply with no "
+    "text shows one plain line and none of its text. A live run is costed at "
+    "the rates of the model that served it: for {model}, USD {rin:g} per "
+    "million input tokens and USD {rout:g} per million output tokens, read "
+    "from Anthropic's pricing page on 6 December 2026. The worked example "
+    "was written by an earlier model and keeps that model's rates.".format(
+        model=MODEL, effort=EFFORT, rin=_RATE_IN, rout=_RATE_OUT))
+st.write(
+    "Every commentary, live or in the worked example, passes through the "
+    "figure check before it is shown. It is P7's check, byte for byte. It "
+    "reads each number written in digits, with its units and sign, and the "
+    "direction words (rose, fell, favourable, adverse, offset and their kin), "
+    "and compares them with the figures Python computed for the run. It "
+    "flags for the reviewer and never blocks: the text is never changed. The "
+    "flags show in the Figures and words to check box, after the text on the "
+    "command line, in the PDF, in the audit record and in the sign-off.")
+st.markdown("Its limits:")
+for _limit in (
+        "Numbers spelt out in words are not read.",
+        'A number binds to the nearest figure name in its clause: in the '
+        'worked example, the 41.8% and EUR 3,549,185 after "COGS tracks '
+        'revenue" are flagged because they bind to revenue.',
+        'Offset words need a favourable and an adverse movement, so "9 '
+        'planned hires offset by 6 departures" is flagged.',
+        "A forecast has no budget, last year or forecast to compare against, "
+        "so direction words are read but cannot be judged here."):
+    st.markdown("- " + _limit)
+
+st.markdown("**The input hashes.**")
+st.write(
+    "Every run hashes each of its five input files from its raw bytes "
+    "(SHA-256). The audit record keeps them in full, the CSV export carries "
+    "them after the table, and a new PDF prints the first 12 characters of "
+    "each. The sign-off record holds the same input hashes and the SHA-256 "
+    "of the exact commentary signed, so a signed result names the inputs it "
+    "came from.")
+
 st.markdown("**The stale-clear fingerprint.**")
 st.write(
     "The forecast page computes a SHA-256 fingerprint of the P&L's numeric "
@@ -148,7 +195,10 @@ st.write(
     "the requires-review logic across five branches, the audit record "
     "shape, and the sign-off rule with the Sign-off section from run to "
     "FINAL. The web layer reuses the same tested pipeline unchanged; the "
-    "pages orchestrate and render, they never recompute.")
+    "pages orchestrate and render, they never recompute. Every reply kind "
+    "the model can give is tested on both call paths with a fake client, "
+    "and no test reaches the network. CI runs the suite on Python 3.13 and "
+    "3.14 on every push.")
 
 st.markdown("**Built for a public, keyless demo.**")
 st.write(

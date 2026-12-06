@@ -3,6 +3,8 @@
 # Pass 2: four-layer architecture (all steps extracted)
 # =============================================================================
 
+import sys
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -12,8 +14,11 @@ from src.step1_data_loader import (
     load_operational_actuals, load_headcount_schedule, load_customer_targets,
 )
 from src.step2_forecast_engine import calculate_forecast, build_pnl
-from src.step3_ai_engine       import build_prompt, call_claude
-from src.step4_output_writer   import write_output, write_pdf, export_pnl_csv
+from src.step3_ai_engine       import build_prompt, call_claude, ModelCallFailed
+from src.step4_output_writer   import (
+    write_output, write_pdf, export_pnl_csv, run_input_files,
+)
+from src import figures
 from config import (
     ACTUALS_FILE,
     DRIVER_FILE,
@@ -28,7 +33,8 @@ from config import (
 # =============================================================================
 if __name__ == "__main__":
 
-    # Step 1: Load all inputs
+    # Step 1: Load all inputs, each hashed by its raw bytes (Step 9c)
+    input_files    = run_input_files()
     actuals_df     = load_actuals(ACTUALS_FILE)
     drivers_df     = load_drivers(DRIVER_FILE)
     operational_df = load_operational_actuals(OPERATIONAL_FILE)
@@ -58,26 +64,43 @@ if __name__ == "__main__":
         last_actual, forecast_periods, flags
     )
 
-    # Step 6: Call Claude
-    commentary, tok_in, tok_out, stop_reason = call_claude(
-        system_prompt, user_prompt
-    )
+    # Step 6: Call Claude. A failed call ends the run with one plain line
+    # and writes nothing (Step 9a)
+    try:
+        result = call_claude(system_prompt, user_prompt)
+    except ModelCallFailed as failure:
+        print("\n[STOP] {}".format(failure))
+        sys.exit(1)
+    commentary = result.text
+    tok_in, tok_out = result.input_tokens, result.output_tokens
+
+    # Step 6b: The figure check on the commentary, printed after it (Step 9b)
+    figure_flags = figures.check(commentary, figures.build(
+        full_df, pnl_df, driver_detail, drivers_df, flags,
+        last_actual, forecast_periods, headcount_df, customer_df))
+    print("\n{}".format(figures.BOX_TITLE.upper()))
+    for line in figures.box_lines(figure_flags):
+        print("  - {}".format(line))
 
     # Step 7: Write output
     txt_path, audit = write_output(
         commentary, full_df, flags,
-        tok_in, tok_out, stop_reason,
-        last_actual, forecast_periods, seasonal_year
+        tok_in, tok_out, result.stop_reason,
+        last_actual, forecast_periods, seasonal_year,
+        model=result.costed_model, figure_flags=figure_flags,
+        input_files=input_files,
     )
 
     # Step 8: Write PDF
     pdf_path = write_pdf(
         commentary, full_df, pnl_df, drivers_df, flags,
-        tok_in, tok_out, last_actual, forecast_periods
+        tok_in, tok_out, last_actual, forecast_periods,
+        model=result.costed_model, figure_flags=figure_flags,
+        input_files=input_files,
     )
 
     # Step 9: Export full P&L to CSV
-    csv_path = export_pnl_csv(pnl_df, full_df, forecast_periods)
+    csv_path = export_pnl_csv(pnl_df, full_df, forecast_periods, input_files)
 
     print("\n[DONE] Pipeline complete.")
     print("       Text: {}".format(txt_path))

@@ -18,7 +18,8 @@ AUDIT_KEY = "forecast_audit"
 
 def build_audit_record(eff_drivers_df, fingerprint, actuals_hash, driver_hash,
                        flags, has_commentary=False, tok_in=0, tok_out=0,
-                       stop_reason=None, overrides=None):
+                       stop_reason=None, overrides=None, model=None,
+                       figure_flags=(), input_files=None):
     """Build an audit record dict. Pure function, no Streamlit dependency.
 
     Parameters
@@ -39,9 +40,19 @@ def build_audit_record(eff_drivers_df, fingerprint, actuals_hash, driver_hash,
         Claude stop reason (None when no commentary).
     overrides : dict or None
         The driver_overrides dict, if any adjustments were applied.
+    model : str or None
+        The model that served the commentary (Step 9a); None is config's
+        MODEL. The cost is estimated at its rates.
+    figure_flags : list of Flag
+        The figure check's flags on the commentary (Step 9b).
+    input_files : dict or None
+        {path: SHA-256} of the inputs the run read (Step 9c); None hashes
+        the five input files in config.py.
     """
-    from config import MODEL
-    from src.step4_output_writer import check_requires_review
+    from config import EFFORT, MODEL
+    from src import figures
+    from src.step4_output_writer import check_requires_review, run_input_files
+    model = model or MODEL
 
     drivers_summary = []
     for _, row in eff_drivers_df.iterrows():
@@ -60,10 +71,15 @@ def build_audit_record(eff_drivers_df, fingerprint, actuals_hash, driver_hash,
         "overrides_applied": overrides is not None,
         "flags": list(flags),
         "has_commentary": has_commentary,
-        "model": MODEL if has_commentary else None,
+        "model": model if has_commentary else None,
+        "effort": EFFORT if has_commentary else None,
+        "input_files": dict(input_files if input_files is not None
+                            else run_input_files()),
+        **figures.figure_check_record(figure_flags if has_commentary else ()),
         "tokens_in": tok_in,
         "tokens_out": tok_out,
-        "cost": estimate_cost(tok_in, tok_out) if has_commentary else None,
+        "cost": (estimate_cost(tok_in, tok_out, model=model)
+                 if has_commentary else None),
         "requires_review": check_requires_review(
             flags, stop_reason, tok_out, has_commentary,
         ),

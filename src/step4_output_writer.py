@@ -11,7 +11,6 @@
 # =============================================================================
 
 import json
-import hashlib
 import re
 from pathlib import Path
 from datetime import datetime, timezone
@@ -34,14 +33,20 @@ from config import (
     AUDIT_LOG,
     ACTUALS_FILE,
     DRIVER_FILE,
+    OPERATIONAL_FILE,
+    HEADCOUNT_FILE,
+    CUSTOMER_FILE,
     DEFAULT_ENTITY,
     MODEL,
+    EFFORT,
     FORECAST_HORIZON,
     REVENUE_ITEMS,
     COGS_ITEMS,
     OPEX_ITEMS,
 )
 from streamlit_app.lib.driver_menu import METHOD_LABEL
+from src import figures, lineage
+from src.hashing import file_sha256
 
 REVENUE_ITEMS_LOCAL = REVENUE_ITEMS
 COGS_ITEMS_LOCAL    = COGS_ITEMS
@@ -105,16 +110,27 @@ def pdf_text(text):
 
 
 def compute_data_hashes():
-    """SHA-256 hashes of the two input files (actuals and driver table).
+    """SHA-256 hashes of the two input files (actuals and driver table), as
+    the audit's older actuals_hash and driver_hash fields keep them.
 
     Both the CLI audit and the web audit need these; computing them once
-    here keeps the hash format identical.
+    here keeps the hash format identical. Step 9c: src/hashing.py's
+    file_sha256 is the one hash of an input file, so these are its values.
     """
-    with open(ACTUALS_FILE, "rb") as f:
-        actuals_hash = "sha256:" + hashlib.sha256(f.read()).hexdigest()
-    with open(DRIVER_FILE, "rb") as f:
-        driver_hash = "sha256:" + hashlib.sha256(f.read()).hexdigest()
-    return actuals_hash, driver_hash
+    return ("sha256:" + file_sha256(ACTUALS_FILE),
+            "sha256:" + file_sha256(DRIVER_FILE))
+
+
+def input_paths():
+    """The five input files every run reads, in the order it reads them."""
+    return [ACTUALS_FILE, DRIVER_FILE, OPERATIONAL_FILE, HEADCOUNT_FILE,
+            CUSTOMER_FILE]
+
+
+def run_input_files():
+    """input_files for a run (Step 9c): each input file's path, as the audit
+    keys it, mapped to the SHA-256 of its raw bytes."""
+    return lineage.input_files(input_paths())
 
 
 def check_requires_review(flags, stop_reason=None, tok_out=0,
@@ -182,11 +198,12 @@ def parse_forecast_sections(commentary):
 
 
 def _cover_block(entity, last_actual, forecast_periods, ts,
-                 tok_in=0, tok_out=0, nflags=0, has_commentary=True):
+                 tok_in=0, tok_out=0, nflags=0, has_commentary=True,
+                 model=MODEL):
     """Full-width dark blue cover block."""
     if has_commentary:
         subtitle = '{}  ·  Last actual: {}  ·  AI Generated  ·  {}'.format(
-            entity, last_actual, MODEL)
+            entity, last_actual, model)
         meta = 'Generated {}  ·  {:,}/{:,} tokens  ·  {} flag(s)'.format(
             ts[:10], tok_in, tok_out, nflags)
     else:
@@ -477,7 +494,8 @@ def update_audit_csv(csv_path):
 
 
 def write_output(commentary, full_df, flags, tok_in, tok_out,
-                 stop_reason, last_actual, forecast_periods, seasonal_year=None):
+                 stop_reason, last_actual, forecast_periods, seasonal_year=None,
+                 *, model=MODEL, figure_flags=(), input_files=None):
     """
     Write commentary to a timestamped text file and append one JSONL
     audit record per run.
@@ -494,6 +512,11 @@ def write_output(commentary, full_df, flags, tok_in, tok_out,
         stop_reason:         stop reason string from call_claude()
         last_actual:         string — last locked period
         forecast_periods:    list of forecast period strings
+
+        model:               the model that served the call (Step 9a)
+        figure_flags:        the figure check's flags on the commentary (9b)
+        input_files:         {path: SHA-256} of the inputs the run read (9c);
+                             None hashes the five input files in config.py
 
     Returns:
         output_path:  Path to the written commentary text file
@@ -528,7 +551,7 @@ def write_output(commentary, full_df, flags, tok_in, tok_out,
         fcst_start   = forecast_periods[0],
         fcst_end     = forecast_periods[-1],
         horizon      = FORECAST_HORIZON,
-        model        = MODEL,
+        model        = model,
         tin          = tok_in,
         tout         = tok_out,
         nflags       = len(flags),
@@ -537,6 +560,8 @@ def write_output(commentary, full_df, flags, tok_in, tok_out,
     output_path.write_text(header + commentary, encoding="utf-8")
 
     actuals_hash, driver_hash = compute_data_hashes()
+    if input_files is None:
+        input_files = run_input_files()
     requires_review = check_requires_review(
         flags, stop_reason, tok_out, has_commentary=True,
     )
@@ -557,7 +582,11 @@ def write_output(commentary, full_df, flags, tok_in, tok_out,
         "output_file":      str(output_path),
         "pdf_file":         None,
         "csv_file":         None,
-        "model":            MODEL,
+        "model":            model,
+        "effort":           EFFORT,
+        "input_files":      dict(input_files),
+        "commentary_sha256": lineage.text_sha256(commentary),
+        **figures.figure_check_record(figure_flags),
         "input_tokens":     tok_in,
         "output_tokens":    tok_out,
         "stop_reason":      stop_reason,
@@ -1068,7 +1097,8 @@ def _monthly_pnl_table(full_df, last_actual, forecast_periods):
 def build_pdf_bytes(full_df, pnl_df, drivers_df, flags,
                     last_actual, forecast_periods,
                     commentary=None, tok_in=0, tok_out=0,
-                    headcount_df=None, customer_df=None, status_line=None):
+                    headcount_df=None, customer_df=None, status_line=None,
+                    *, model=None, figure_flags=None, input_files=None):
     """Build the forecast PDF and return its bytes.
 
     Shared builder used by both the CLI (write_pdf) and the web app.
@@ -1080,11 +1110,17 @@ def build_pdf_bytes(full_df, pnl_df, drivers_df, flags,
     src/signoff.py: "DRAFT: not signed off", or the FINAL line with the
     reviewer's name), printed under the cover. None, the default, prints
     no status line, so the CLI's PDF is as it was.
+
+    Step 9: model is the model that served the commentary. With commentary,
+    the figure check's flags (figure_flags) print in a short section after
+    the key risks, and the input files print with the first 12 characters of
+    each SHA-256 (input_files; None hashes the five input files in config.py).
     """
     import io
 
     ts = datetime.now(timezone.utc).isoformat()
     has_commentary = commentary is not None
+    model = model or MODEL
 
     if has_commentary:
         sections = parse_forecast_sections(commentary)
@@ -1100,6 +1136,7 @@ def build_pdf_bytes(full_df, pnl_df, drivers_df, flags,
     story.append(_cover_block(
         DEFAULT_ENTITY, last_actual, forecast_periods,
         ts, tok_in, tok_out, len(flags), has_commentary=has_commentary,
+        model=model,
     ))
     if status_line is not None:
         story.append(Spacer(1, 0.3 * cm))
@@ -1216,6 +1253,15 @@ def build_pdf_bytes(full_df, pnl_df, drivers_df, flags,
             story.append(Paragraph("No specific risks flagged.", S_META))
         story.append(Spacer(1, 0.35 * cm))
 
+    # 8b. The figure check on the commentary (Step 9b)
+    if has_commentary:
+        story.append(_section_header(figures.BOX_TITLE.upper()))
+        story.append(Spacer(1, 0.2 * cm))
+        for line in figures.box_lines(figure_flags or []):
+            story.append(Paragraph(pdf_text(line), S_BODY))
+            story.append(Spacer(1, 0.1 * cm))
+        story.append(Spacer(1, 0.35 * cm))
+
     # 9. Data Flags
     story.append(_section_header("DATA FLAGS"))
     story.append(Spacer(1, 0.2 * cm))
@@ -1226,6 +1272,16 @@ def build_pdf_bytes(full_df, pnl_df, drivers_df, flags,
         story.append(Paragraph("No flags raised.", S_BODY))
     story.append(Spacer(1, 0.4 * cm))
 
+    # 10. The input files, each with the first 12 characters of its SHA-256
+    # (Step 9c); the audit line and the CSV carry them in full
+    story.append(_section_header("INPUT FILES"))
+    story.append(Spacer(1, 0.2 * cm))
+    for path, sha in (input_files if input_files is not None
+                      else run_input_files()).items():
+        story.append(Paragraph("{}  SHA-256 {}".format(
+            pdf_text(path), lineage.short(sha)), S_BODY))
+    story.append(Spacer(1, 0.4 * cm))
+
     # Footer
     story.append(HRFlowable(width="100%", thickness=0.5, color=RULE_COLOR))
     story.append(Spacer(1, 0.15 * cm))
@@ -1233,7 +1289,7 @@ def build_pdf_bytes(full_df, pnl_df, drivers_df, flags,
                    else "Not required")
     story.append(Paragraph(
         "AI Driver-Based Rolling Forecast Pipeline  ·  {}  ·  {}  ·  "
-        "Human review: {}".format(MODEL, ts[:10], review_note),
+        "Human review: {}".format(model, ts[:10], review_note),
         S_META
     ))
 
@@ -1251,17 +1307,24 @@ def build_pdf_bytes(full_df, pnl_df, drivers_df, flags,
     return buf.getvalue()
 
 
-def build_csv_bytes(pnl_df):
+def build_csv_bytes(pnl_df, input_files=None):
     """Return the P&L DataFrame as CSV bytes.
 
     Shared builder used by both the CLI (export_pnl_csv) and the web app,
-    so the CSV columns match exactly.
+    so the CSV columns match exactly. Step 9c: after the table, a blank line
+    and the input files with their full SHA-256, so the CSV carries the same
+    hashes as the audit line (input_files; None hashes the five input files
+    in config.py).
     """
-    return pnl_df.to_csv(index=False).encode("utf-8")
+    files = input_files if input_files is not None else run_input_files()
+    footer = "\ninput_file,sha256\n" + "".join(
+        "{},{}\n".format(path, sha) for path, sha in files.items())
+    return (pnl_df.to_csv(index=False) + footer).encode("utf-8")
 
 
 def write_pdf(commentary, full_df, pnl_df, drivers_df, flags, tok_in, tok_out,
-              last_actual, forecast_periods):
+              last_actual, forecast_periods, *, model=MODEL, figure_flags=None,
+              input_files=None):
     """Write the forecast PDF to disk (CLI entry point).
 
     Delegates to build_pdf_bytes for the shared story, then writes the
@@ -1275,6 +1338,7 @@ def write_pdf(commentary, full_df, pnl_df, drivers_df, flags, tok_in, tok_out,
         full_df, pnl_df, drivers_df, flags,
         last_actual, forecast_periods,
         commentary=commentary, tok_in=tok_in, tok_out=tok_out,
+        model=model, figure_flags=figure_flags, input_files=input_files,
     )
     pdf_path.write_bytes(pdf_bytes)
     update_audit_pdf(pdf_path)
@@ -1285,7 +1349,7 @@ def write_pdf(commentary, full_df, pnl_df, drivers_df, flags, tok_in, tok_out,
     return pdf_path
 
 
-def export_pnl_csv(pnl_df, full_df, forecast_periods):
+def export_pnl_csv(pnl_df, full_df, forecast_periods, input_files=None):
     """Export the P&L to a timestamped CSV on disk (CLI entry point).
 
     Delegates to build_csv_bytes for the shared content.
@@ -1294,7 +1358,7 @@ def export_pnl_csv(pnl_df, full_df, forecast_periods):
     ts_file  = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
     csv_path = OUTPUT_DIR / "forecast_pnl_{}.csv".format(ts_file)
 
-    csv_path.write_bytes(build_csv_bytes(pnl_df))
+    csv_path.write_bytes(build_csv_bytes(pnl_df, input_files))
     update_audit_csv(csv_path)
 
     print("[OK] P&L CSV exported")

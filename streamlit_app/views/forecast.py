@@ -57,9 +57,13 @@ from streamlit_app.lib.cost import format_cost
 from streamlit_app.lib.errors import friendly_message, model_failure_message
 from streamlit_app.lib.audit import record_run, get_runs, add_signoff
 from streamlit_app.lib.example_run import EXAMPLE
+from streamlit_app.lib.figure_box import figure_box_html
+from src import figures, lineage
+from src.model_call import call_model
 from src.step3_ai_engine import build_prompt
 from src.step4_output_writer import (
     build_pdf_bytes, build_csv_bytes, compute_data_hashes, check_requires_review,
+    run_input_files,
 )
 from src.signoff import (
     FINAL, SCOPE_NOTE, STALE_CAPTION, WORD_HELP, WORD_LABEL, SignOff,
@@ -74,7 +78,6 @@ from src.step2_forecast_engine import calculate_forecast, build_pnl
 from config import (
     ACTUALS_FILE, DRIVER_FILE, OPERATIONAL_FILE, HEADCOUNT_FILE,
     CUSTOMER_FILE, CURRENCY_SYMBOL, REVENUE_ITEMS, COGS_ITEMS, OPEX_ITEMS,
-    MODEL, MAX_TOKENS,
 )
 
 
@@ -388,9 +391,12 @@ _VALUE_LABELS = {
 
 
 # The live commentary: its text, token counts, the forecast it was written
-# for, its stop reason, and its run (the run's audit row timestamp)
+# for, its stop reason, and its run (the run's audit row timestamp); since
+# Step 9, also the model that served it, the figure check's flags on it and
+# the input files the run read
 _COMMENTARY_KEYS = ("_commentary_text", "_commentary_cost", "_commentary_fp",
-                    "_commentary_stop", "_commentary_run")
+                    "_commentary_stop", "_commentary_run", "_commentary_model",
+                    "_commentary_flags", "_commentary_inputs")
 
 
 def _file_drivers():
@@ -616,6 +622,16 @@ def _commentary_cards(text):
         )
 
 
+def _figure_flags(text, full_df, pnl_df, driver_detail, drivers_df, flags,
+                  last_actual, forecast_periods):
+    """The figure check's flags on a commentary, against the figures Python
+    computed for the forecast it describes (Step 9b)."""
+    ld = _load_data()
+    return figures.check(text, figures.build(
+        full_df, pnl_df, driver_detail, drivers_df, flags, last_actual,
+        forecast_periods, ld[3], ld[4]))
+
+
 def _review_reasons(flags, stop_reason, tok_out, has_commentary):
     """Why the run needs a person's review, as "Human review recommended"
     lists it; empty when check_requires_review finds no reason."""
@@ -647,8 +663,9 @@ _REFUSAL_KEY = "_signoff_refusal"
 
 _SIGNING_MEANS = (
     "Signing says you have read the result against the figures above. The "
-    "figures come from Python. This version does not check the numbers in the "
-    "model's wording.")
+    "figures come from Python. The figure check flags numbers and direction "
+    "words in the model's wording that the figures do not support; it never "
+    "blocks, and signing acknowledges every flag listed below.")
 
 
 def _same_overrides(a, b):
@@ -729,7 +746,14 @@ def _sign_off(result, run, outstanding):
         return
     st.session_state[_SIGNED_KEY] = signed
     st.session_state[_SIGNED_FOR_KEY] = result
-    add_signoff(run, signed.record(outstanding))
+    # Step 9: the record links up: every flag acknowledged, the run's input
+    # files, and the SHA-256 of the exact commentary signed
+    record = signed.record(outstanding)
+    record.update(lineage.signoff_links(
+        flags=figures.flag_records(st.session_state.get("_commentary_flags", [])),
+        input_files_used=st.session_state.get("_commentary_inputs", {}),
+        signed_text=st.session_state.get("_commentary_text", "")))
+    add_signoff(run, record)
 
 
 def _pdf_button(pdf_bytes, signed, **layout):
@@ -770,6 +794,9 @@ def _render_signoff(result, signed, outstanding, stale, pdf_bytes):
                               in enumerate(outstanding, start=1)))
     else:
         st.markdown("Nothing is outstanding.")
+    # Step 9b: the summary lists every flag the figure check raised
+    st.markdown(figure_box_html(st.session_state.get("_commentary_flags", [])),
+                unsafe_allow_html=True)
     if _NAME_KEY in st.session_state:
         st.session_state[_REVIEWER_KEY] = st.session_state[_NAME_KEY]
     st.text_input("Reviewer name", key=_REVIEWER_KEY, on_change=_keep_name)
@@ -838,7 +865,15 @@ with _tab_ex:
         _figures(_ex_full, _ex_pnl, _ex_last, _ex_periods)
         st.markdown("#### AI Commentary")
         _commentary_cards(EXAMPLE["commentary"])
-        st.caption(format_cost(EXAMPLE["tokens_in"], EXAMPLE["tokens_out"]))
+        # Step 9b: the stored text never changes; the check runs over it
+        _ex_detail, _ex_flags = _base_forecast()[2:4]
+        st.markdown(figure_box_html(_figure_flags(
+            EXAMPLE["commentary"], _ex_full, _ex_pnl, _ex_detail,
+            _load_data()[1], _ex_flags, _ex_last, _ex_periods)),
+            unsafe_allow_html=True)
+        # Costed at the rates of the model that wrote it (Step 9a)
+        st.caption(format_cost(EXAMPLE["tokens_in"], EXAMPLE["tokens_out"],
+                               model=EXAMPLE["model"]))
     else:
         st.info(
             "The saved example was made from the sample data, and this "
@@ -1027,8 +1062,11 @@ with _tab_run:
 
     if _has_commentary:
         _commentary_cards(st.session_state["_commentary_text"])
+        st.markdown(figure_box_html(st.session_state.get("_commentary_flags", [])),
+                    unsafe_allow_html=True)
         _tok_in, _tok_out = st.session_state["_commentary_cost"]
-        st.caption(format_cost(_tok_in, _tok_out))
+        st.caption(format_cost(_tok_in, _tok_out,
+                               model=st.session_state.get("_commentary_model")))
     elif _live_client is not None:
         if st.button("Write commentary", type="primary"):
             with st.spinner("Generating commentary..."):
@@ -1041,23 +1079,26 @@ with _tab_run:
                         full_df, pnl_df, driver_detail, _eff_drivers,
                         last_actual, forecast_periods, flags,
                     )
-                    _resp = _live_client.messages.create(
-                        model=MODEL,
-                        max_tokens=MAX_TOKENS,
-                        system=_sys_prompt,
-                        messages=[{"role": "user", "content": _usr_prompt}],
-                    )
-                    _reply = (getattr(_resp.content[0], "text", "")
-                              if _resp.content else "")
-                    if not _reply.strip():
-                        # A reply with no text: one plain line, no stack trace
-                        st.error(model_failure_message("unreadable_reply"))
+                    # The one model call (src/model_call.py, Step 9a)
+                    _result = call_model(_live_client, system=_sys_prompt,
+                                         user=_usr_prompt)
+                    if not _result.ok:
+                        # A failure code, a refusal, a reply cut off or one
+                        # with no text: one plain line, and no model text
+                        st.error(model_failure_message(_result.code))
                     else:
-                        st.session_state["_commentary_text"] = _reply
+                        _inputs = run_input_files()
+                        _checked = _figure_flags(
+                            _result.text, full_df, pnl_df, driver_detail,
+                            _eff_drivers, flags, last_actual, forecast_periods)
+                        st.session_state["_commentary_text"] = _result.text
                         st.session_state["_commentary_cost"] = (
-                            _resp.usage.input_tokens, _resp.usage.output_tokens,
+                            _result.input_tokens, _result.output_tokens,
                         )
-                        st.session_state["_commentary_stop"] = _resp.stop_reason
+                        st.session_state["_commentary_stop"] = _result.stop_reason
+                        st.session_state["_commentary_model"] = _result.costed_model
+                        st.session_state["_commentary_flags"] = _checked
+                        st.session_state["_commentary_inputs"] = _inputs
                         st.session_state["_commentary_fp"] = _fp
                         _ah, _dh = compute_data_hashes()
                         _row = record_run(
@@ -1067,10 +1108,13 @@ with _tab_run:
                             driver_hash=_dh,
                             flags=flags,
                             has_commentary=True,
-                            tok_in=_resp.usage.input_tokens,
-                            tok_out=_resp.usage.output_tokens,
-                            stop_reason=_resp.stop_reason,
+                            tok_in=_result.input_tokens,
+                            tok_out=_result.output_tokens,
+                            stop_reason=_result.stop_reason,
                             overrides=_overrides,
+                            model=_result.costed_model,
+                            figure_flags=_checked,
+                            input_files=_inputs,
                         )
                         # The run a sign-off of this commentary belongs to
                         st.session_state["_commentary_run"] = _row["timestamp"]
@@ -1130,6 +1174,9 @@ with _tab_run:
             tok_in=_dl_tok[0], tok_out=_dl_tok[1],
             headcount_df=_headcount_df, customer_df=_customer_df,
             status_line=pdf_status_line(_signed),
+            model=st.session_state.get("_commentary_model"),
+            figure_flags=st.session_state.get("_commentary_flags"),
+            input_files=st.session_state.get("_commentary_inputs"),
         )
     except Exception as exc:
         # A PDF that cannot be built must not take the CSV download with it

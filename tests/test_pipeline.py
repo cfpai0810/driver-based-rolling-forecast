@@ -1122,7 +1122,20 @@ class TestDeploymentPins:
 import httpx
 
 APP_DIR = Path(__file__).resolve().parent.parent / "streamlit_app"
-TEST_KEY = "sk-ant-api03-" + "x" * 90
+# The stand-in key (Step 9): never a key's own prefix. The key gate's format
+# check takes it for the tests in this file (_stand_in_key_accepted below);
+# test_step9.py tests the real check.
+TEST_KEY = "stand-in"
+
+
+@pytest.fixture(autouse=True)
+def _stand_in_key_accepted(monkeypatch):
+    """The key gate takes a key that starts with the stand-in text as
+    complete, and judges every other key by its real check."""
+    from streamlit_app.lib import claude_client, key_gate
+    real = claude_client.looks_like_anthropic_key
+    monkeypatch.setattr(key_gate, "looks_like_anthropic_key", lambda key: (
+        (key or "").strip().startswith(TEST_KEY) or real(key)))
 
 
 def _sdk_error(cls, status):
@@ -1412,7 +1425,7 @@ class TestStep2ForecastAndOutputs:
         from types import SimpleNamespace
         import src.step3_ai_engine as engine
         reply = SimpleNamespace(
-            content=[SimpleNamespace(text="FORECAST OVERVIEW\nStand-in.")],
+            content=[SimpleNamespace(type="text", text="FORECAST OVERVIEW\nStand-in.")],
             usage=SimpleNamespace(input_tokens=1_000_000, output_tokens=0),
             stop_reason="end_turn",
         )
@@ -1420,8 +1433,8 @@ class TestStep2ForecastAndOutputs:
             engine.call_claude("system", "user")
         line = next(l for l in capsys.readouterr().out.splitlines()
                     if "Approx cost" in l)
-        # one million input tokens at USD 3 per million
-        assert line.split(":", 1)[1].split() == ["USD", "3.0000"]
+        # one million input tokens at claude-sonnet-5-5's USD 2 per million
+        assert line.split(":", 1)[1].split() == ["USD", "2.0000"]
 
     def test_item30_kpi_tiles_wrap_at_phone_width(self):
         at = _app("views/forecast.py")
@@ -1471,7 +1484,7 @@ class TestStep2HomeAndTheme:
         below = [c.value for c in at.sidebar.caption if c.value.startswith("Live mode")]
         assert below == ["Live mode is off. The worked examples need no key."]
 
-        gate.text_input(key="byo_api_key").input("sk-ant-short").run()
+        gate.text_input(key="byo_api_key").input("short").run()
         gate = next(e for e in at.sidebar.expander if e.label == self.GATE_LABEL)
         assert len(gate.warning) == 1
         gate.text_input(key="byo_api_key").input(TEST_KEY).run()
@@ -1582,7 +1595,7 @@ class _PromptKeeper:
         from types import SimpleNamespace
         self.sent = kwargs
         return SimpleNamespace(
-            content=[SimpleNamespace(text="FORECAST OVERVIEW\nStand-in.")],
+            content=[SimpleNamespace(type="text", text="FORECAST OVERVIEW\nStand-in.")],
             usage=SimpleNamespace(input_tokens=1742, output_tokens=612),
             stop_reason="end_turn",
         )
@@ -1955,9 +1968,14 @@ class TestStep5aLook:
 
 _SIGNING_MEANS = (
     "Signing says you have read the result against the figures above. The "
-    "figures come from Python. This version does not check the numbers in the "
-    "model's wording.")
+    "figures come from Python. The figure check flags numbers and direction "
+    "words in the model's wording that the figures do not support; it never "
+    "blocks, and signing acknowledges every flag listed below.")
 _DRAFT_CHIP = '<span class="sc-status draft">DRAFT</span>'
+# Step 9b: the figure check's box in the sign-off summary, for a commentary
+# with nothing to flag
+from streamlit_app.lib.figure_box import figure_box_html
+_NOTHING_FLAGGED_BOX = figure_box_html([])
 _FINAL_CHIP = '<span class="sc-status final">FINAL</span>'
 _NAME_BOX, _SIGN_BOX, _SIGN_BUTTON = "_signoff_reviewer", "_signoff_sign", "_signoff_button"
 _STAND_IN_COMMENTARY = (
@@ -1980,7 +1998,7 @@ class _CommentaryClient:
         from types import SimpleNamespace
         self.calls += 1
         return SimpleNamespace(
-            content=[SimpleNamespace(text=_STAND_IN_COMMENTARY)],
+            content=[SimpleNamespace(type="text", text=_STAND_IN_COMMENTARY)],
             usage=SimpleNamespace(input_tokens=1742, output_tokens=self._out),
             stop_reason=self._stop)
 
@@ -2134,6 +2152,7 @@ class TestStep5bSignOff:
         assert section == [
             ("markdown", "#### Sign-off"), ("markdown", _SIGNING_MEANS),
             ("markdown", _DRAFT_CHIP), ("markdown", "Nothing is outstanding."),
+            ("markdown", _NOTHING_FLAGGED_BOX),
             ("text_input", "Reviewer name"), ("text_input", WORD_LABEL),
             ("button", "Sign off"), ("caption", SCOPE_NOTE),
             ("download_button", "Download the DRAFT PDF")]
@@ -2190,19 +2209,19 @@ class TestStep5bSignOff:
             m.value for m in _audit_expander(at).markdown]
 
     def test_5b_outstanding_items_are_the_review_reasons(self):
-        at = _live(_CommentaryClient(output_tokens=150, stop_reason="max_tokens"))
+        # Since Step 9a a reply stopped at max_tokens is reply_cut_off and
+        # shows nothing, so a truncated commentary is never outstanding
+        at = _live(_CommentaryClient(output_tokens=150))
         at.number_input(key="value_cogs").set_value(120.0).run()
         _click(at, "Re-forecast")
         _click(at, "Write commentary")
         assert [m.value for m in at.tabs[1].markdown if "Human review" in m.value] == [
             '<div class="sc-exp-caution">Human review recommended: 6 data flag(s) '
-            'raised; commentary was truncated; unusually short commentary (150 '
-            'tokens).</div>']
-        items = ["6 data flag(s) raised.", "Commentary was truncated.",
-                 "Unusually short commentary (150 tokens)."]
+            'raised; unusually short commentary (150 tokens).</div>']
+        items = ["6 data flag(s) raised.", "Unusually short commentary (150 tokens)."]
         assert _section(at)[3:5] == [
             ("markdown", "Outstanding before you sign:"),
-            ("markdown", "1. {}\n2. {}\n3. {}".format(*items))]
+            ("markdown", "1. {}\n2. {}".format(*items))]
         # Flags never block signing; the row keeps what was outstanding
         _sign(at, "A. Reviewer")
         assert _section(at)[2][1].startswith(_FINAL_CHIP)
@@ -2339,7 +2358,7 @@ class TestStep5bSignOff:
             at.sidebar.text_input(key="byo_api_key").input(TEST_KEY).run()
             _click(at, "Write commentary")
             _sign(at, "A. Reviewer")
-            for key in (TEST_KEY[:-1] + "y", ""):
+            for key in (TEST_KEY + "-2", ""):
                 at.sidebar.text_input(key="byo_api_key").input(key).run()
                 assert not at.exception
                 assert _section(at)[2][1].startswith(_FINAL_CHIP)

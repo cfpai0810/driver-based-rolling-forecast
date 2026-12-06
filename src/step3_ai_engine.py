@@ -3,7 +3,7 @@
 # =============================================================================
 # Responsibilities:
 #   - build_prompt():  construct system + user prompts for Claude
-#   - call_claude():   send prompts, handle errors, return commentary
+#   - call_claude():   send prompts through src/model_call.py, return its result
 #
 # This layer knows about: prompting, Anthropic API, token management
 # This layer does NOT know about: file loading, forecast calculation, output files
@@ -14,10 +14,13 @@ import anthropic
 from config import (
     ANTHROPIC_API_KEY,
     MODEL,
-    MAX_TOKENS,
+    EFFORT,
     DEFAULT_ENTITY,
     FORECAST_HORIZON,
 )
+from src.model_call import call_model
+from streamlit_app.lib.cost import estimate_cost
+from streamlit_app.lib.errors import model_failure_message
 
 client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
@@ -207,62 +210,48 @@ def build_prompt(full_df, pnl_df, driver_detail, drivers_df,
     return system_prompt, user_prompt
 
 
+class ModelCallFailed(RuntimeError):
+    """A model call that came to a failure code. Its text is the code's one
+    plain line (streamlit_app/lib/errors.py); no model text goes with it."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(model_failure_message(code))
+
+
 def call_claude(system_prompt, user_prompt):
     """
-    Send prompts to Claude and return commentary, token counts, and stop reason.
+    Send the prompts through src/model_call.py and return its CallResult:
+    the commentary, the token counts, the stop reason and the model that
+    served it. A failure code raises ModelCallFailed, and nothing the model
+    wrote is printed.
     """
-    print("\n[..] Calling Claude API ({})...".format(MODEL))
+    print("\n[..] Calling Claude API ({}, effort {})...".format(MODEL, EFFORT))
 
-    try:
-        response = client.messages.create(
-            model=MODEL,
-            max_tokens=MAX_TOKENS,
-            system=system_prompt,
-            messages=[{"role": "user", "content": user_prompt}]
-        )
-    except anthropic.AuthenticationError:
-        raise RuntimeError(
-            "Authentication failed. Check ANTHROPIC_API_KEY in .env."
-        )
-    except anthropic.RateLimitError:
-        raise RuntimeError(
-            "Rate limit reached. Wait 60 seconds and try again."
-        )
-    except anthropic.APIStatusError as e:
-        raise RuntimeError(
-            "API error {}: {}".format(e.status_code, e.message)
-        )
-    except anthropic.APIConnectionError:
-        raise RuntimeError(
-            "Cannot connect to Anthropic API. Check internet connection."
-        )
+    result = call_model(client, system=system_prompt, user=user_prompt)
+    if not result.ok:
+        raise ModelCallFailed(result.code)
 
-    if not response.content:
-        raise RuntimeError("Claude returned an empty response.")
+    input_tokens  = result.input_tokens
+    output_tokens = result.output_tokens
 
-    response_text = response.content[0].text
-    input_tokens  = response.usage.input_tokens
-    output_tokens = response.usage.output_tokens
-    stop_reason   = response.stop_reason
-
-    if stop_reason == "max_tokens":
-        print("[WARN] Response truncated. Consider increasing MAX_TOKENS.")
-
-    if output_tokens < 200 and stop_reason != "max_tokens":
+    if output_tokens < 200:
         print("[WARN] Unusually low output ({} tokens). Review output.".format(
             output_tokens))
 
-    approx_cost = (input_tokens * 0.000003) + (output_tokens * 0.000015)
+    approx_cost = estimate_cost(input_tokens, output_tokens,
+                                model=result.costed_model)["usd"]
 
     print("[OK] Claude responded")
-    print("     Stop reason:   {}".format(stop_reason))
+    print("     Model:         {}".format(result.costed_model))
+    print("     Stop reason:   {}".format(result.stop_reason))
     print("     Input tokens:  {:,}".format(input_tokens))
     print("     Output tokens: {:,}".format(output_tokens))
     print("     Approx cost:   USD {:.4f}".format(approx_cost))
     print("\n{}".format("=" * 60))
     print("ROLLING FORECAST COMMENTARY — {}".format(DEFAULT_ENTITY))
     print("{}".format("=" * 60))
-    print(response_text)
+    print(result.text)
     print("{}".format("=" * 60))
 
-    return response_text, input_tokens, output_tokens, stop_reason
+    return result

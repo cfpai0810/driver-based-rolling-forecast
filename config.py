@@ -10,11 +10,21 @@ load_dotenv()
 
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY")
 
-MODEL      = "claude-sonnet-4-6"
-MAX_TOKENS = 2048
+# The model block (Step 9a). The only file that names a model. A request with
+# no thinking field runs with adaptive thinking on this model, and MAX_TOKENS
+# covers the thinking and the text together. EFFORT is sent as
+# output_config={"effort": EFFORT}; no sampling parameter is ever sent.
+MODEL      = "claude-sonnet-5-5"
+EFFORT     = "medium"
+MAX_TOKENS = 16000
 
-COST_INPUT_USD_PER_MTOK  = 3.00
-COST_OUTPUT_USD_PER_MTOK = 15.00
+# USD per million tokens, (input, output), per model, read on 6 December 2026
+# from Anthropic's pricing page. A live run is costed at the rates of the model
+# that served it; the worked example at the rates of the model that wrote it.
+MODEL_RATES_USD_PER_MTOK = {
+    "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-sonnet-4-6": (3.00, 15.00),
+}
 ASSUMED_USD_PER_EUR = 1.08
 
 CURRENCY_CODE   = "EUR"

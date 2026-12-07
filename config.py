@@ -27,6 +27,20 @@ MODEL_RATES_USD_PER_MTOK = {
 }
 ASSUMED_USD_PER_EUR = 1.08
 
+# The owner's live check (Step 9h): what one run on the sample measured on
+# 7 December 2026 (one call, the base commentary), served by
+# claude-sonnet-5-5 at effort medium, from the live check's results file.
+# The output tokens include the thinking. Every cost or time sentence on a
+# page is built from it and the rates above (streamlit_app/lib/cost.py);
+# none is typed by hand.
+LIVE_CHECK = {
+    "date": "7 December 2026",
+    "model": "claude-sonnet-5-5",
+    "input_tokens": 2475,
+    "output_tokens": 3837,
+    "seconds": 30.0,
+}
+
 CURRENCY_CODE   = "EUR"
 CURRENCY_SYMBOL = "€"
 

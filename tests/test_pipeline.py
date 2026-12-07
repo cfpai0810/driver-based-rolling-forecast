@@ -1856,8 +1856,10 @@ class TestStep5aLook:
         explainers = [e for e in at.main.expander if e.label == "Using your own API key"]
         assert len(explainers) == 1 and explainers[0].proto.expanded is False
         inside = " ".join(m.value for m in explainers[0].markdown)
-        assert "about 1.4 US cents" in inside
-        assert "1,742 input and 612 output tokens" in inside
+        # Step 9h: they are the sentence built from the measured run
+        from config import LIVE_CHECK
+        from streamlit_app.lib.cost import live_check_sentence
+        assert live_check_sentence(LIVE_CHECK) in inside
         # one closing caption, no success box, no warning with the data present
         assert at.main.caption[-1].value == (
             "Sample data only: Valencia Operations is a fictional company. "

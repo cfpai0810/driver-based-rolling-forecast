@@ -31,7 +31,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from config import (
@@ -79,6 +79,28 @@ def _dec(value, places=2) -> Decimal:
     return Decimal(str(round(float(value), places)))
 
 
+# A money figure as the prompt writes it (Step 9h). The prompt gives each
+# amount with Python's own formatting ("{:,.0f}" in
+# src/step3_ai_engine.py), which rounds half to even; the check rounds a
+# figure half up at the precision written. The two differ only at an exact
+# half (1,207,906.50 is written "1,207,906"), so there a money figure is also
+# registered at the value the prompt shows. The check itself is unchanged.
+PROMPT_MONEY_FORMAT = ".0f"
+
+
+def _values(value, unit, places):
+    """The values a figure is registered at: its own, to places; for money,
+    also the value the prompt writes it at, where the check's own rounding of
+    the first would not give that value."""
+    own = _dec(value, places)
+    if unit != MONEY:
+        return (own,)
+    shown = Decimal(format(float(value), PROMPT_MONEY_FORMAT))
+    if own.quantize(shown, rounding=ROUND_HALF_UP) == shown:
+        return (own,)
+    return (own, shown)
+
+
 class _Builder:
     def __init__(self):
         self.figures: list[Figure] = []
@@ -86,10 +108,11 @@ class _Builder:
 
     def add(self, line, value, unit, places=2, names=None):
         for name in (names or LINE_NAMES[line]):
-            figure = Figure(name, _dec(value, places), unit)
-            if figure not in self._seen:
-                self._seen.add(figure)
-                self.figures.append(figure)
+            for number in _values(value, unit, places):
+                figure = Figure(name, number, unit)
+                if figure not in self._seen:
+                    self._seen.add(figure)
+                    self.figures.append(figure)
 
 
 def _actual_sum(full_df, items, periods):

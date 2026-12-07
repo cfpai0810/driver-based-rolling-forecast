@@ -19,7 +19,7 @@ AUDIT_KEY = "forecast_audit"
 def build_audit_record(eff_drivers_df, fingerprint, actuals_hash, driver_hash,
                        flags, has_commentary=False, tok_in=0, tok_out=0,
                        stop_reason=None, overrides=None, model=None,
-                       figure_flags=(), input_files=None):
+                       figure_flags=(), input_files=None, commentary=""):
     """Build an audit record dict. Pure function, no Streamlit dependency.
 
     Parameters
@@ -48,6 +48,9 @@ def build_audit_record(eff_drivers_df, fingerprint, actuals_hash, driver_hash,
     input_files : dict or None
         {path: SHA-256} of the inputs the run read (Step 9c); None hashes
         the five input files in config.py.
+    commentary : str
+        The commentary shown (Step 9g): the short-output rule reads its
+        words, not tok_out.
     """
     from config import EFFORT, MODEL
     from src import figures
@@ -81,7 +84,7 @@ def build_audit_record(eff_drivers_df, fingerprint, actuals_hash, driver_hash,
         "cost": (estimate_cost(tok_in, tok_out, model=model)
                  if has_commentary else None),
         "requires_review": check_requires_review(
-            flags, stop_reason, tok_out, has_commentary,
+            flags, stop_reason, commentary, has_commentary,
         ),
     }
     return record

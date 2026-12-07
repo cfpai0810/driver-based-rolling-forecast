@@ -63,6 +63,7 @@ from src.model_call import call_model
 from src.step3_ai_engine import build_prompt
 from src.step4_output_writer import (
     build_pdf_bytes, build_csv_bytes, compute_data_hashes, check_requires_review,
+    LOW_WORD_FLOOR, is_short, word_count,
     run_input_files,
 )
 from src.signoff import (
@@ -632,18 +633,20 @@ def _figure_flags(text, full_df, pnl_df, driver_detail, drivers_df, flags,
         forecast_periods, ld[3], ld[4]))
 
 
-def _review_reasons(flags, stop_reason, tok_out, has_commentary):
+def _review_reasons(flags, stop_reason, text, has_commentary):
     """Why the run needs a person's review, as "Human review recommended"
-    lists it; empty when check_requires_review finds no reason."""
-    if not check_requires_review(flags, stop_reason, tok_out, has_commentary):
+    lists it; empty when check_requires_review finds no reason. The short
+    reason reads the commentary's words (Step 9g)."""
+    if not check_requires_review(flags, stop_reason, text, has_commentary):
         return []
     reasons = []
     if flags:
         reasons.append("{} data flag(s) raised".format(len(flags)))
     if stop_reason == "max_tokens":
         reasons.append("commentary was truncated")
-    if has_commentary and tok_out < 200:
-        reasons.append("unusually short commentary ({} tokens)".format(tok_out))
+    if has_commentary and is_short(text):
+        reasons.append("unusually short commentary ({} words, under {})".format(
+            word_count(text), LOW_WORD_FLOOR))
     return reasons
 
 
@@ -1111,6 +1114,7 @@ with _tab_run:
                             tok_in=_result.input_tokens,
                             tok_out=_result.output_tokens,
                             stop_reason=_result.stop_reason,
+                            commentary=_result.text,
                             overrides=_overrides,
                             model=_result.costed_model,
                             figure_flags=_checked,
@@ -1130,9 +1134,9 @@ with _tab_run:
     # ---- Review status ----------------------------------------------------
 
     _stop_reason = st.session_state.get("_commentary_stop")
-    _cmnt_tok_out = st.session_state.get("_commentary_cost", (0, 0))[1]
+    _cmnt_text = st.session_state.get("_commentary_text", "")
     _reasons = _review_reasons(
-        flags, _stop_reason, _cmnt_tok_out, _has_commentary,
+        flags, _stop_reason, _cmnt_text, _has_commentary,
     )
 
     if _reasons:

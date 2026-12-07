@@ -471,19 +471,22 @@ class TestOutputWriting:
 
     def test_clean_run_no_review_required(self, mock_commentary, full_df, flags,
                                           last_actual, forecast_periods, tmp_dirs):
+        # Step 9g: a full-length commentary (over 150 words), no data flags
         out_dir, audit_log = tmp_dirs
         write_output(
-            mock_commentary, full_df, flags, 1974, 1500, "end_turn",
-            last_actual, forecast_periods
+            mock_commentary + " Steady." * 150, full_df, flags, 1974, 1500,
+            "end_turn", last_actual, forecast_periods
         )
         record = json.loads(audit_log.read_text(encoding="utf-8").strip())
         assert record["requires_review"] is False
 
-    def test_low_tokens_triggers_review(self, mock_commentary, full_df, flags,
-                                        last_actual, forecast_periods, tmp_dirs):
+    def test_short_commentary_triggers_review(self, mock_commentary, full_df, flags,
+                                              last_actual, forecast_periods, tmp_dirs):
+        # Step 9g: the rule reads the words shown (here 35), not the output
+        # tokens, which on the model include its thinking
         out_dir, audit_log = tmp_dirs
         write_output(
-            mock_commentary, full_df, flags, 1974, 50, "end_turn",
+            mock_commentary, full_df, flags, 1974, 1500, "end_turn",
             last_actual, forecast_periods
         )
         record = json.loads(audit_log.read_text(encoding="utf-8").strip())
@@ -912,30 +915,34 @@ class TestSharedOutputBuilders:
         assert ah == ah2
         assert dh == dh2
 
+    # Step 9g: the short rule reads the words shown, not the output tokens
+    LONG_TEXT = "word " * 800
+    SHORT_TEXT = "word " * 50
+
     def test_check_requires_review_clean(self):
         """Clean run with sufficient output needs no review."""
         from src.step4_output_writer import check_requires_review
         assert not check_requires_review(
-            [], stop_reason="end_turn", tok_out=800, has_commentary=True)
+            [], stop_reason="end_turn", text=self.LONG_TEXT, has_commentary=True)
 
     def test_check_requires_review_flags(self):
         """Any data flags trigger review."""
         from src.step4_output_writer import check_requires_review
         assert check_requires_review(
-            ["some flag"], stop_reason="end_turn", tok_out=800,
+            ["some flag"], stop_reason="end_turn", text=self.LONG_TEXT,
             has_commentary=True)
 
     def test_check_requires_review_truncated(self):
         """max_tokens stop reason triggers review."""
         from src.step4_output_writer import check_requires_review
         assert check_requires_review(
-            [], stop_reason="max_tokens", tok_out=800, has_commentary=True)
+            [], stop_reason="max_tokens", text=self.LONG_TEXT, has_commentary=True)
 
     def test_check_requires_review_short_output(self):
-        """Suspiciously short output triggers review."""
+        """Suspiciously short output (in words) triggers review."""
         from src.step4_output_writer import check_requires_review
         assert check_requires_review(
-            [], stop_reason="end_turn", tok_out=50, has_commentary=True)
+            [], stop_reason="end_turn", text=self.SHORT_TEXT, has_commentary=True)
 
     def test_check_requires_review_no_commentary(self):
         """Without commentary, only flags trigger review."""
@@ -975,6 +982,7 @@ class TestAuditRecord:
             tok_in=2500,
             tok_out=800,
             stop_reason="end_turn",
+            commentary="word " * 200,
         )
         assert "timestamp" in rec
         assert rec["fingerprint"] == fp
@@ -1979,27 +1987,33 @@ from streamlit_app.lib.figure_box import figure_box_html
 _NOTHING_FLAGGED_BOX = figure_box_html([])
 _FINAL_CHIP = '<span class="sc-status final">FINAL</span>'
 _NAME_BOX, _SIGN_BOX, _SIGN_BUTTON = "_signoff_reviewer", "_signoff_sign", "_signoff_button"
-_STAND_IN_COMMENTARY = (
+_SHORT_COMMENTARY = (
     "FORECAST OVERVIEW\nStand-in client: commentary for the tests.\n\n"
     "DRIVER COMMENTARY\n- **Revenue:** stand-in text.\n\n"
     "KEY RISKS AND RECOMMENDATIONS\n- Stand-in text.\n\n"
     "DATA FLAGS\nNo flags raised.")
+# Step 9g: the short rule reads words, so the stand-in a plain run gets is
+# full length (164 words, over the 150-word floor) with no figure in it;
+# _SHORT_COMMENTARY (24 words) is the short one
+_STAND_IN_COMMENTARY = _SHORT_COMMENTARY.replace(
+    "stand-in text.\n", "stand-in text." + " Stand-in text." * 70 + "\n", 1)
 
 
 class _CommentaryClient:
     """Plays the Anthropic client for Write commentary: the same reply on
     every call, with the given output tokens and stop reason."""
 
-    def __init__(self, output_tokens=612, stop_reason="end_turn"):
+    def __init__(self, output_tokens=612, stop_reason="end_turn",
+                 text=_STAND_IN_COMMENTARY):
         self.messages = self
         self.calls = 0
-        self._out, self._stop = output_tokens, stop_reason
+        self._out, self._stop, self._text = output_tokens, stop_reason, text
 
     def create(self, **kwargs):
         from types import SimpleNamespace
         self.calls += 1
         return SimpleNamespace(
-            content=[SimpleNamespace(type="text", text=_STAND_IN_COMMENTARY)],
+            content=[SimpleNamespace(type="text", text=self._text)],
             usage=SimpleNamespace(input_tokens=1742, output_tokens=self._out),
             stop_reason=self._stop)
 
@@ -2212,14 +2226,17 @@ class TestStep5bSignOff:
     def test_5b_outstanding_items_are_the_review_reasons(self):
         # Since Step 9a a reply stopped at max_tokens is reply_cut_off and
         # shows nothing, so a truncated commentary is never outstanding
-        at = _live(_CommentaryClient(output_tokens=150))
+        at = _live(_CommentaryClient(output_tokens=150, text=_SHORT_COMMENTARY))
         at.number_input(key="value_cogs").set_value(120.0).run()
         _click(at, "Re-forecast")
         _click(at, "Write commentary")
+        # Step 9g: the short reason reads the words shown (the stand-in
+        # commentary has 24), not the output tokens
         assert [m.value for m in at.tabs[1].markdown if "Human review" in m.value] == [
             '<div class="sc-exp-caution">Human review recommended: 6 data flag(s) '
-            'raised; unusually short commentary (150 tokens).</div>']
-        items = ["6 data flag(s) raised.", "Unusually short commentary (150 tokens)."]
+            'raised; unusually short commentary (24 words, under 150).</div>']
+        items = ["6 data flag(s) raised.",
+                 "Unusually short commentary (24 words, under 150)."]
         assert _section(at)[3:5] == [
             ("markdown", "Outstanding before you sign:"),
             ("markdown", "1. {}\n2. {}".format(*items))]

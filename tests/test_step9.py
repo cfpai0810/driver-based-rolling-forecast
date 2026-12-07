@@ -10,7 +10,9 @@
     the outputs and the sign-off record;
 9d  the lock files and CI (the network guard and the count are in
     test_guard.py and test_counts.py);
-9e  the README and the How it's built page.
+9e  the README and the How it's built page;
+9g  the short-output rule in words, the live check's text and seconds, and
+    the words that were no longer true.
 
 No test reaches the network or needs a key: a fake client plays the model.
 """
@@ -600,16 +602,24 @@ def _never_built():
 
 
 LIVE_LINE_KEYS = {"app", "call", "model_asked", "model_served", "stop_reason", "effort",
-                  "input_tokens", "output_tokens", "code", "flags", "input_files"}
+                  "input_tokens", "output_tokens", "code", "flags", "input_files",
+                  "text", "seconds"}
+# The key prefix, by its parts, so no file in the branch holds it whole
+KEY_PREFIX = "-".join(("sk", "ant"))
 
 
-def _live_check_run(client, tmp_path, monkeypatch):
-    """main() at the expected head with the fake client given: (lines, raw file)."""
+def _live_check_run(client, tmp_path, monkeypatch, ticks=None):
+    """main() at the expected head with the fake client given: (lines, raw file).
+    ticks, when given, are the clock's readings, in turn."""
     import dotenv
+    from types import SimpleNamespace
     monkeypatch.setattr(dotenv, "load_dotenv", dotenv.load_dotenv)
     check = _live_check()
     monkeypatch.setattr(check, "_git", _git_says())
     monkeypatch.setattr(check, "build_client", lambda: client)
+    if ticks is not None:
+        clock = iter(ticks)
+        monkeypatch.setattr(check, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     out = tmp_path / "results.jsonl"
     assert check.main(["--expect-head", "1" * 40, "--out", str(out)]) == 0
     raw = out.read_text(encoding="utf-8")
@@ -673,8 +683,8 @@ class TestLiveCheckGates:
 
 
 class TestLiveCheckLines:
-    def test_one_line_for_the_commentary_with_no_key_and_no_text(self, tmp_path,
-                                                                 monkeypatch, base_run):
+    def test_one_line_for_the_commentary_with_its_text_and_no_key(self, tmp_path,
+                                                                  monkeypatch, base_run):
         monkeypatch.setenv("ANTHROPIC_API_KEY", "stand-in")
         client = fakes.RecordingClient(fakes.reply([fakes.thinking_block(),
                                                     fakes.text_block(TEXT)]))
@@ -692,8 +702,11 @@ class TestLiveCheckLines:
         assert line["flags"] == figures.flag_records(
             figures.check(TEXT, _run_figures(base_run)))
         assert line["input_files"] == INPUTS
-        assert "FORECAST OVERVIEW" not in raw and "stand-in" not in raw
-        assert "sk-" not in raw and "request_id" not in raw
+        # The text the page and the command line show; never the thinking
+        assert line["text"] == TEXT and "Stand-in reasoning" not in raw
+        assert isinstance(line["seconds"], float) and line["seconds"] >= 0
+        assert "stand-in" not in raw
+        assert KEY_PREFIX not in raw and "request_id" not in raw
 
     def test_a_seeded_error_shows_in_the_line(self, tmp_path, monkeypatch):
         seeded = TEXT.replace("542,191", "524,191")
@@ -708,3 +721,163 @@ class TestLiveCheckLines:
         assert len(lines) == 1
         assert lines[0]["code"] == code and lines[0]["flags"] is None
         assert lines[0]["input_files"] == INPUTS
+        # A failure shows no text: the line's text is null
+        assert lines[0]["text"] is None and "\"text\": null" in raw
+        assert isinstance(lines[0]["seconds"], float)
+
+
+class TestLiveCheck9g:
+    """9g.2: each line gains the text the app shows (null for a failure) and
+    the call's seconds; no line holds a request id or the key prefix."""
+
+    def test_a_fake_replys_text_is_in_its_line(self, tmp_path, monkeypatch):
+        shown = "FORECAST OVERVIEW\nA stand-in commentary of a few words."
+        client = fakes.RecordingClient(fakes.reply([fakes.thinking_block(),
+                                                    fakes.text_block(shown)]))
+        lines, raw = _live_check_run(client, tmp_path, monkeypatch)
+        assert lines[0]["text"] == shown
+
+    def test_the_text_is_what_the_page_and_the_command_line_show(
+            self, tmp_path, monkeypatch, cli, capsys):
+        # A reply in two text blocks: the page and main.py show them joined
+        outcome = fakes.reply([fakes.thinking_block(), fakes.text_block(FIRST),
+                               fakes.text_block(SECOND)])
+        lines, _ = _live_check_run(fakes.RecordingClient(outcome), tmp_path, monkeypatch)
+        at, _ = _live(outcome)
+        assert lines[0]["text"] == at.session_state["_commentary_text"] == FIRST + SECOND
+        code, stdout, _, _, _ = cli(outcome, capsys)
+        assert code == 0 and FIRST + SECOND in stdout
+
+    @pytest.mark.parametrize("name, outcome, code, shown", OUTCOMES[2:], ids=IDS[2:])
+    def test_a_failures_line_has_null_text(self, name, outcome, code, shown, tmp_path,
+                                           monkeypatch):
+        lines, raw = _live_check_run(fakes.RecordingClient(outcome), tmp_path, monkeypatch)
+        assert lines[0]["code"] == code and lines[0]["text"] is None
+
+    def test_seconds_to_one_decimal_place(self, tmp_path, monkeypatch):
+        client = fakes.RecordingClient(fakes.reply([fakes.text_block(TEXT)]))
+        lines, raw = _live_check_run(client, tmp_path, monkeypatch,
+                                     ticks=[100.0, 112.34])
+        assert lines[0]["seconds"] == 12.3 and '"seconds": 12.3' in raw
+
+    def test_no_line_holds_a_request_id(self, tmp_path, monkeypatch):
+        reply = fakes.reply([fakes.text_block(TEXT)])
+        reply._request_id = "req_stand_in_0001"     # as the SDK's reply carries one
+        lines, raw = _live_check_run(fakes.RecordingClient(reply), tmp_path, monkeypatch)
+        assert "req_stand_in_0001" not in raw and "request_id" not in raw
+        assert not any("request" in key for key in lines[0])
+
+    def test_the_key_prefix_is_never_in_the_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "stand-in")
+        lines, raw = _live_check_run(
+            fakes.RecordingClient(fakes.reply([fakes.text_block(TEXT)])),
+            tmp_path, monkeypatch)
+        assert raw.count(KEY_PREFIX) == 0 and "stand-in" not in raw
+
+
+# =============================================================================
+# 9g.1: the short-output rule reads the words shown, not the output tokens
+# =============================================================================
+
+def _words(count):
+    """A commentary of exactly count words, with no figure in it."""
+    return " ".join(["steady"] * count)
+
+
+# (words, output tokens, short): the verdict's cases. On claude-sonnet-5-5
+# the output tokens include the thinking, so only the words can say short.
+SHORT_CASES = [(40, 1500, True), (300, 1500, False), (40, 100, True)]
+SHORT_IDS = ["40 words, 1,500 tokens", "300 words, 1,500 tokens", "40 words, 100 tokens"]
+SHORT_PAGE = ('<div class="sc-exp-caution">Human review recommended: unusually short '
+              'commentary (40 words, under 150).</div>')
+
+
+def _short_reply(words, tokens):
+    return fakes.reply([fakes.thinking_block(), fakes.text_block(_words(words))],
+                       output_tokens=tokens)
+
+
+class Test9gShortOutput:
+    def test_the_floor_and_the_word_rule(self):
+        from src.step4_output_writer import LOW_WORD_FLOOR, is_short, word_count
+        assert LOW_WORD_FLOOR == 150
+        # A word is a whitespace-separated run with a letter or a digit in it
+        assert word_count(
+            "FORECAST OVERVIEW\n- Operating profit of EUR 542,191 (+12.0%) -- ok") == 9
+        assert word_count("") == word_count(None) == 0
+        assert is_short(_words(149)) and not is_short(_words(150))
+
+    @pytest.mark.parametrize("words, tokens, short", SHORT_CASES, ids=SHORT_IDS)
+    def test_the_shared_decision_reads_words(self, words, tokens, short):
+        from src.step4_output_writer import check_requires_review
+        assert check_requires_review([], "end_turn", _words(words),
+                                     has_commentary=True) is short
+
+    @pytest.mark.parametrize("words, tokens, short", SHORT_CASES, ids=SHORT_IDS)
+    def test_on_the_command_line(self, cli, capsys, words, tokens, short):
+        code, stdout, (line,), _, _ = cli(_short_reply(words, tokens), capsys)
+        assert code == 0
+        assert line["output_tokens"] == tokens and line["flags_raised"] == []
+        # The base forecast raises no data flags, so only the words decide
+        assert line["requires_review"] is short
+        if short:
+            assert "[WARN] Unusually short commentary (40 words, under 150)." in stdout
+            assert ("Reason: the commentary is unusually short (40 words, under 150)"
+                    in stdout)
+        else:
+            assert "nusually short" not in stdout and "nusually low" not in stdout
+
+    @pytest.mark.parametrize("words, tokens, short", SHORT_CASES, ids=SHORT_IDS)
+    def test_on_the_page(self, words, tokens, short):
+        at, _ = _live(_short_reply(words, tokens))
+        (row,) = at.session_state["forecast_audit"]
+        assert row["tokens_out"] == tokens
+        assert row["requires_review"] is short
+        caution = [v for v in _run_markdown(at) if "Human review" in v]
+        assert caution == ([SHORT_PAGE] if short else [])
+
+    def test_the_stored_worked_example_is_as_today(self, base_run):
+        from src.step4_output_writer import check_requires_review, word_count
+        from streamlit_app.lib.example_run import EXAMPLE
+        # 481 words, well over the floor; with no data flags it needs no
+        # review, as with its 612 output tokens before
+        assert word_count(EXAMPLE["commentary"]) == 481
+        assert base_run["flags"] == []
+        assert check_requires_review(base_run["flags"], "end_turn", EXAMPLE["commentary"],
+                                     has_commentary=True) is False
+
+    def test_the_stored_worked_example_on_the_page(self):
+        at = _app().run()
+        assert not at.exception
+        assert not any("Human review" in m.value or "nusually short" in m.value
+                       for m in at.tabs[0].markdown)
+
+
+# =============================================================================
+# 9g.3: the words that were no longer true
+# =============================================================================
+
+def _prose(path):
+    """A page's or README's words with adjacent string literals joined and
+    whitespace collapsed, so a phrase split across source lines is found."""
+    text = path.read_text(encoding="utf-8")
+    text = re.sub(r"[\"']\s*\n\s*[\"']", "", text)
+    return " ".join(text.split()).lower()
+
+
+class Test9gWords:
+    def test_no_page_or_readme_says_it_does_not_check_the_numbers(self):
+        places = [ROOT / "README.md"] + sorted(APP_DIR.rglob("*.py"))
+        found = [path.relative_to(ROOT).as_posix() for path in places
+                 if "does not check the numbers" in _prose(path)]
+        assert found == []
+        home = _prose(APP_DIR / "Home.py")
+        assert ("a figure check flags any number or direction word in its wording "
+                "that the figures do not support. it never blocks, and signing "
+                "acknowledges every flag.") in home
+
+    def test_the_readme_says_the_floor_in_words(self):
+        from src.step4_output_writer import LOW_WORD_FLOOR
+        said = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        assert ("returns an unusually short response (under {} words), the audit log "
+                "sets `requires_review` to `true`".format(LOW_WORD_FLOOR)) in said

@@ -133,12 +133,37 @@ def run_input_files():
     return lineage.input_files(input_paths())
 
 
-def check_requires_review(flags, stop_reason=None, tok_out=0,
+# Below this many words a commentary is suspiciously short (Step 9g). The
+# rule reads the words shown, not the output tokens: on the model in
+# config.py the output tokens include its thinking, so a short commentary
+# written after long thinking would pass a token floor. 150 words is three
+# quarters of the 200-token floor used before.
+LOW_WORD_FLOOR = 150
+
+
+def word_count(text):
+    """The words in a text as shown (Step 9g): each run of characters between
+    whitespace that holds at least one letter or digit. A bullet, a rule or a
+    heading's # marks are not words; "EUR", "542,191" and "(+12.0%)" are."""
+    return sum(1 for word in (text or "").split()
+               if any(char.isalnum() for char in word))
+
+
+def is_short(text, floor=LOW_WORD_FLOOR):
+    """The short-output rule, shared by the command line, the page and both
+    audits (Step 9g): fewer than floor words shown."""
+    return word_count(text) < floor
+
+
+def check_requires_review(flags, stop_reason=None, text="",
                           has_commentary=False):
     """Determine whether a forecast run needs human review.
 
     Shared between the CLI audit and the web audit so the triggers
-    are identical.
+    are identical: data flags, or a commentary shorter than
+    LOW_WORD_FLOOR words (is_short). A reply cut off at the token limit
+    never reaches here: the model call ends it as reply_cut_off and no
+    commentary is shown; the max_tokens branch is kept as it was.
     """
     if len(flags) > 0:
         return True
@@ -146,7 +171,7 @@ def check_requires_review(flags, stop_reason=None, tok_out=0,
         return False
     if stop_reason == "max_tokens":
         return True
-    if tok_out < 200:
+    if is_short(text):
         return True
     return False
 
@@ -563,7 +588,7 @@ def write_output(commentary, full_df, flags, tok_in, tok_out,
     if input_files is None:
         input_files = run_input_files()
     requires_review = check_requires_review(
-        flags, stop_reason, tok_out, has_commentary=True,
+        flags, stop_reason, commentary, has_commentary=True,
     )
 
     audit_record = {
@@ -606,6 +631,9 @@ def write_output(commentary, full_df, flags, tok_in, tok_out,
     print("     Requires human review: {}".format(requires_review))
     if requires_review and flags:
         print("     Reason: {} flag(s) raised".format(len(flags)))
+    if requires_review and is_short(commentary):
+        print("     Reason: the commentary is unusually short ({} words, "
+              "under {})".format(word_count(commentary), LOW_WORD_FLOOR))
 
     return output_path, audit_record
 

@@ -19,6 +19,7 @@ from config import (
     FORECAST_HORIZON,
 )
 from src.model_call import call_model
+from src.step4_output_writer import LOW_WORD_FLOOR, is_short, word_count
 from streamlit_app.lib.cost import estimate_cost
 from streamlit_app.lib.errors import model_failure_message
 
@@ -235,9 +236,11 @@ def call_claude(system_prompt, user_prompt):
     input_tokens  = result.input_tokens
     output_tokens = result.output_tokens
 
-    if output_tokens < 200:
-        print("[WARN] Unusually low output ({} tokens). Review output.".format(
-            output_tokens))
+    # The short-output rule reads the words shown, not the output tokens,
+    # which on the model in config.py include the thinking (Step 9g)
+    if is_short(result.text):
+        print("[WARN] Unusually short commentary ({} words, under {}). "
+              "Review output.".format(word_count(result.text), LOW_WORD_FLOOR))
 
     approx_cost = estimate_cost(input_tokens, output_tokens,
                                 model=result.costed_model)["usd"]

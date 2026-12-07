@@ -52,8 +52,9 @@ def _home_page():
         "- **A rule marks for review.** Whether the output needs scrutiny is "
         "decided by rules.\n"
         "- **The model narrates.** It writes about the calculated figures and "
-        "cannot change them. This version does not check the numbers in its "
-        "wording.\n"
+        "cannot change them. A figure check flags any number or direction word "
+        "in its wording that the figures do not support. It never blocks, and "
+        "signing acknowledges every flag.\n"
         "- **The reviewer signs.** Nothing is final until a named reviewer reads it "
         "and signs.")
 

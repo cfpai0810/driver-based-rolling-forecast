@@ -1,6 +1,6 @@
 {
   "written_by": "tests/conftest.py, after a full, passing run of the whole suite",
-  "total": 634,
+  "total": 645,
   "by_file": {
     "tests/test_checks.py": 221,
     "tests/test_counts.py": 15,
@@ -8,14 +8,14 @@
     "tests/test_hashing.py": 3,
     "tests/test_pipeline.py": 169,
     "tests/test_signoff.py": 9,
-    "tests/test_step10.py": 93,
+    "tests/test_step10.py": 104,
     "tests/test_step9.py": 110
   },
   "by_class": {
     "Test10aTheBlocks": 6,
     "Test10aTheFigureList": 6,
     "Test10aTheRule": 4,
-    "Test10bFilling": 19,
+    "Test10bFilling": 30,
     "Test10bOnBothPaths": 32,
     "Test10bTheSlotsPrompt": 7,
     "Test10cCarriedItems": 4,

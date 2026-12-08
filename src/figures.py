@@ -309,7 +309,8 @@ def check_filled(filled, run: RunFigures) -> list[Flag]:
     exist: KEY."), then the check over the filled text with each filled
     value blanked. The filled values are right by construction, so the
     numeric check skips them; direction words are still read, and a number
-    typed outside a slot is read as in figures mode."""
+    typed outside a slot is read as in figures mode, as is a filled value
+    with a sign, a digit or a letter typed against it (slots.blank_filled)."""
     return unknown_flags(filled) + check_text(
         blank_filled(filled), run.figures, currency=run.currency,
         labels=run.labels)

@@ -20,7 +20,9 @@
 # The figure check then reads the filled text (src/figures.py check_filled):
 # the filled values are right by construction, so the numeric check skips
 # them; direction words are still read, and a number the model typed outside
-# a slot is checked as in "figures" mode.
+# a slot is checked as in "figures" mode. A filled value with a sign, a digit
+# or a letter typed against it ("-{ebit.h2}") is not skipped: the check reads
+# it with what was typed, as typed.
 # =============================================================================
 
 from __future__ import annotations
@@ -198,13 +200,32 @@ def unknown_flags(filled: Filled) -> list:
                  UNKNOWN_REASON.format(key)) for key in filled.unknown]
 
 
+# What joins a filled value to what the model typed against it: a letter, a
+# digit, a point or a sign just before it, a letter, a digit or a hyphen just
+# after it. The check reads a label the same way, never one that touches a
+# letter, a digit or a hyphen.
+_JOINED_BEFORE = re.compile(r"[\w.+\-\u2212]")
+_JOINED_AFTER = re.compile(r"[\w\-]")
+
+
+def _stands_apart(text: str, start: int, end: int) -> bool:
+    """Whether the filled value at text[start:end] has nothing typed against it."""
+    before = text[start - 1] if start else " "
+    after = text[end] if end < len(text) else " "
+    return not (_JOINED_BEFORE.fullmatch(before) or _JOINED_AFTER.fullmatch(after))
+
+
 def blank_filled(filled: Filled) -> str:
-    """The filled text with each filled value blanked to spaces, so the
-    numeric check skips exactly those values and nothing else: every word,
-    and every number typed outside a slot, is where it was."""
+    """The filled text with each filled value that stands apart blanked to
+    spaces, so the numeric check skips exactly those values and nothing else:
+    every word, and every number typed outside a slot, is where it was. A
+    value with a sign, a digit or a letter typed against it is left as
+    filled, and the check reads it with what was typed, as typed:
+    "-{ebit.h2}" is read as "-EUR 542,191"."""
     chars = list(filled.text)
     for start, end in filled.spans:
-        chars[start:end] = " " * (end - start)
+        if _stands_apart(filled.text, start, end):
+            chars[start:end] = " " * (end - start)
     return "".join(chars)
 
 

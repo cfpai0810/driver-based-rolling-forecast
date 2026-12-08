@@ -566,6 +566,45 @@ class Test10bFilling:
         assert _kinds(figures.check_filled(filled, _figures_of(sample))) == [
             ("numeric", "2.9%", "personnel")]
 
+    def test_a_filled_value_is_skipped_whatever_its_sentence_names(self, sample):
+        """Read as typed, EBIT's value beside "Revenue" would be flagged; filled, it is
+        right by construction and the numeric check skips it."""
+        from src import figures, slots
+        filled = slots.fill("Revenue is {ebit.h2} in H2.", _prompt(sample, "slots").slots)
+        assert filled.text == "Revenue is EUR 542,191 in H2."
+        assert _kinds(figures.check(filled.text, _figures_of(sample))) == [
+            ("numeric", "EUR 542,191", "Revenue")]
+        assert figures.check_filled(filled, _figures_of(sample)) == []
+
+    def test_a_typed_number_equal_to_a_filled_value_is_read(self, sample):
+        """Only the filled span is skipped, never the same text typed elsewhere."""
+        from src import figures, slots
+        filled = slots.fill("H2 EBIT is {ebit.h2}; Revenue is EUR 542,191.",
+                            _prompt(sample, "slots").slots)
+        assert _kinds(figures.check_filled(filled, _figures_of(sample))) == [
+            ("numeric", "EUR 542,191", "Revenue")]
+
+    @pytest.mark.parametrize("text, flagged", [
+        ("H2 EBIT is -{ebit.h2}.", ("numeric", "-EUR 542,191", "EBIT")),
+        ("H2 EBIT is \u2212{ebit.h2}.", ("numeric", "\u2212EUR 542,191", "EBIT")),
+        ("H2 revenue is 1{revenue.h2}.", ("numeric", "1EUR", "Revenue")),
+        ("H2 revenue is {revenue.h2}0.", ("numeric", "8720", "Revenue")),
+        ("H2 revenue is {revenue.h2}m.", ("numeric", "EUR 8,490,872m", "Revenue")),
+    ])
+    def test_a_sign_or_digit_typed_against_a_slot_is_read_as_typed(self, sample, text,
+                                                                   flagged):
+        from src import figures, slots
+        filled = slots.fill(text, _prompt(sample, "slots").slots)
+        assert _kinds(figures.check_filled(filled, _figures_of(sample))) == [flagged]
+
+    @pytest.mark.parametrize("text", ["H2 EBIT is {ebit.h2}.", "H2 EBIT is +{ebit.h2}.",
+                                      "H2 revenue ({revenue.h2}) and EBIT ({ebit.h2}).",
+                                      "Margins: {gross_margin.h2}, {ebit_margin.h2}."])
+    def test_a_slot_that_stands_apart_is_skipped(self, sample, text):
+        from src import figures, slots
+        filled = slots.fill(text, _prompt(sample, "slots").slots)
+        assert figures.check_filled(filled, _figures_of(sample)) == []
+
     def test_digits_outside_slots(self):
         from src.slots import digits_outside_slots
         assert digits_outside_slots(SLOTTED) == 0

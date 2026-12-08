@@ -58,7 +58,7 @@ from streamlit_app.lib.errors import friendly_message, model_failure_message
 from streamlit_app.lib.audit import record_run, get_runs, add_signoff
 from streamlit_app.lib.example_run import EXAMPLE
 from streamlit_app.lib.figure_box import figure_box_html
-from src import figures, lineage
+from src import figures, lineage, slots
 from src.model_call import call_model
 from src.step3_ai_engine import make_prompt
 from src.step4_output_writer import (
@@ -407,10 +407,12 @@ _VALUE_LABELS = {
 # The live commentary: its text, token counts, the forecast it was written
 # for, its stop reason, and its run (the run's audit row timestamp); since
 # Step 9, also the model that served it, the figure check's flags on it and
-# the input files the run read
+# the input files the run read; since Step 10b, in slots mode, the reply as
+# the model wrote it, with the slots used and unknown (Filled.record())
 _COMMENTARY_KEYS = ("_commentary_text", "_commentary_cost", "_commentary_fp",
                     "_commentary_stop", "_commentary_run", "_commentary_model",
-                    "_commentary_flags", "_commentary_inputs")
+                    "_commentary_flags", "_commentary_inputs",
+                    "_commentary_slots")
 
 
 def _file_drivers():
@@ -638,16 +640,20 @@ def _commentary_cards(text):
 
 def _figure_flags(text, full_df, pnl_df, driver_detail, drivers_df, flags,
                   last_actual, forecast_periods, sensitivity=None,
-                  derived=True):
+                  derived=True, filled=None):
     """The figure check's flags on a commentary, against the figures Python
     computed for the forecast it describes (Step 9b), the prompt's derived
     figures and sensitivity included (Step 10a). The worked example passes
-    derived=False: it was written before the prompt gave them."""
+    derived=False: it was written before the prompt gave them. filled is a
+    slots-mode reply, filled (Step 10b): the check reads it as filled."""
     ld = _load_data()
-    return figures.check(text, figures.build(
+    run = figures.build(
         full_df, pnl_df, driver_detail, drivers_df, flags, last_actual,
         forecast_periods, ld[3], ld[4], sensitivity=sensitivity,
-        derived=derived))
+        derived=derived)
+    if filled is not None:
+        return figures.check_filled(filled, run)
+    return figures.check(text, run)
 
 
 def _review_reasons(flags, stop_reason, text, has_commentary):
@@ -1084,6 +1090,9 @@ with _tab_run:
 
     if _has_commentary:
         _commentary_cards(st.session_state["_commentary_text"])
+        if st.session_state.get("_commentary_slots"):
+            # Step 10b: the text was written in slots and filled by Python
+            st.caption(slots.FILLED_LINE)
         st.markdown(figure_box_html(st.session_state.get("_commentary_flags", [])),
                     unsafe_allow_html=True)
         _tok_in, _tok_out = st.session_state["_commentary_cost"]
@@ -1098,13 +1107,13 @@ with _tab_run:
                     _base_drivers = _load_data()[1]
                     _eff_drivers = _effective_drivers(_base_drivers, _overrides)
                     # The same prompt as the command line's: the blocks are
-                    # worked from the drivers on screen, edited or not
-                    # (Step 10a)
+                    # worked from the drivers on screen, edited or not, in
+                    # config.NUMBERS_MODE (Steps 10a and 10b)
                     _sens = _sensitivity(_overrides)
                     _prompt = make_prompt(
                         full_df, pnl_df, driver_detail, _eff_drivers,
                         last_actual, forecast_periods, flags,
-                        sensitivity=_sens,
+                        sensitivity=_sens, mode=slots.numbers_mode(),
                     )
                     # The one model call (src/model_call.py, Step 9a)
                     _result = call_model(_live_client, system=_prompt.system,
@@ -1115,11 +1124,17 @@ with _tab_run:
                         st.error(model_failure_message(_result.code))
                     else:
                         _inputs = run_input_files()
+                        _filled = (slots.fill(_result.text, _prompt.slots)
+                                   if _prompt.mode == "slots" else None)
+                        _text = (_result.text if _filled is None
+                                 else _filled.text)
                         _checked = _figure_flags(
-                            _result.text, full_df, pnl_df, driver_detail,
+                            _text, full_df, pnl_df, driver_detail,
                             _eff_drivers, flags, last_actual, forecast_periods,
-                            sensitivity=_sens)
-                        st.session_state["_commentary_text"] = _result.text
+                            sensitivity=_sens, filled=_filled)
+                        st.session_state["_commentary_text"] = _text
+                        st.session_state["_commentary_slots"] = (
+                            None if _filled is None else _filled.record())
                         st.session_state["_commentary_cost"] = (
                             _result.input_tokens, _result.output_tokens,
                         )
@@ -1139,11 +1154,12 @@ with _tab_run:
                             tok_in=_result.input_tokens,
                             tok_out=_result.output_tokens,
                             stop_reason=_result.stop_reason,
-                            commentary=_result.text,
+                            commentary=_text,
                             overrides=_overrides,
                             model=_result.costed_model,
                             figure_flags=_checked,
                             input_files=_inputs,
+                            filled=_filled,
                         )
                         # The run a sign-off of this commentary belongs to
                         st.session_state["_commentary_run"] = _row["timestamp"]

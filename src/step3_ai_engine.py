@@ -2,8 +2,9 @@
 # step3_ai_engine.py: Layer 4: AI Prompt Construction and API Call
 # =============================================================================
 # Responsibilities:
-#   - make_prompt():   construct system + user prompts for Claude (Step
-#                      10a); build_prompt() gives the same as (system, user)
+#   - make_prompt():   construct system + user prompts for Claude, in the
+#                      numbers mode asked for (Step 10b); build_prompt()
+#                      gives the same as (system, user)
 #   - call_claude():   send prompts through src/model_call.py, return its result
 #
 # This layer knows about: prompting, Anthropic API, token management
@@ -25,7 +26,10 @@ from config import (
     FORECAST_HORIZON,
 )
 from src.model_call import call_model
-from src.slots import Line, Num, key_period, render
+from src.slots import (
+    FILLED_LINE, MODES, SLOTS_RULE, Line, Num, fill, key_period, numbers_mode,
+    render,
+)
 from src.step2_forecast_engine import derive_figures
 from src.step4_output_writer import LOW_WORD_FLOOR, is_short, word_count
 from streamlit_app.lib.cost import estimate_cost
@@ -42,7 +46,7 @@ NO_NEW_ARITHMETIC = (
 # And this app's own sentence: its what-ifs are the sensitivity block's
 WHAT_IF_RULE = "For a what-if, use only the sensitivity block."
 
-# Each P&L line's code in a number's key (src/slots.py)
+# Each P&L line's code in a slot's key (Step 10b)
 LINE_CODES = {
     "Revenue": "revenue",
     "COGS": "cogs",
@@ -64,10 +68,13 @@ _RATE_METHODS = ("seasonal_yoy", "growth_pct", "fixed_growth", "margin_pct")
 
 @dataclass(frozen=True)
 class Prompt:
-    """The prompts for one run: the system and user prompts, and {key:
-    value} for every number the prompt gives (src/slots.py)."""
+    """The prompts for one run: the system and user prompts, the numbers
+    mode they were built in, and {key: value} for every number the prompt
+    gives (the closed list of slots; in "figures" mode it is kept too, and
+    nothing reads it)."""
     system: str
     user: str
+    mode: str
     slots: dict
 
 
@@ -168,8 +175,10 @@ def _beside_month(note, m):
     return bool(after or before)
 
 
-def _system_prompt():
+def _system_prompt(mode):
     rules = "- {}\n- {}\n".format(NO_NEW_ARITHMETIC, WHAT_IF_RULE)
+    if mode == "slots":
+        rules += "- {}\n".format(SLOTS_RULE)
     return (
         "You are a senior FP&A analyst writing a rolling forecast commentary "
         "for the CFO of Valencia Operations.\n\n"
@@ -470,7 +479,7 @@ def _sensitivity_lines(sensitivity):
 
 
 def make_prompt(full_df, pnl_df, driver_detail, drivers_df, last_actual,
-                forecast_periods, flags, sensitivity=None):
+                forecast_periods, flags, sensitivity=None, mode=None):
     """
     Build the system and user prompts for the rolling forecast commentary.
 
@@ -480,8 +489,13 @@ def make_prompt(full_df, pnl_df, driver_detail, drivers_df, last_actual,
     model narrates without working out any figure of its own.
 
     sensitivity is run_sensitivity()'s lines for the forecast; None gives the
-    block as not applicable. Returns a Prompt.
+    block as not applicable. mode is "figures" or "slots" (Step 10b); None
+    reads config.NUMBERS_MODE. Returns a Prompt.
     """
+    mode = mode or numbers_mode()
+    if mode not in MODES:
+        raise ValueError("The numbers mode must be 'figures' or 'slots', "
+                         "not {!r}.".format(mode))
 
     flags_block = (
         "\n".join("  - {}".format(f) for f in flags)
@@ -513,22 +527,25 @@ def make_prompt(full_df, pnl_df, driver_detail, drivers_df, last_actual,
         "Using the simplified P&L and the driver detail above, produce the "
         "rolling forecast commentary in the exact output format specified.",
     ]
-    user_prompt, slots = render(blocks)
+    user_prompt, slots = render(blocks, mode)
 
     print("\n[OK] Prompts built")
     print("     P&L lines:     {}".format(len(pnl_df)))
     print("     Driver detail: {} items".format(len(driver_detail)))
     print("     Flags:         {}".format(len(flags)))
+    if mode == "slots":
+        print("     Numbers:       slots ({} keys)".format(len(slots)))
 
-    return Prompt(_system_prompt(), user_prompt, slots)
+    return Prompt(_system_prompt(mode), user_prompt, mode, slots)
 
 
 def build_prompt(full_df, pnl_df, driver_detail, drivers_df,
-                 last_actual, forecast_periods, flags, sensitivity=None):
+                 last_actual, forecast_periods, flags, sensitivity=None,
+                 mode=None):
     """make_prompt's system and user prompts, as (system, user)."""
     prompt = make_prompt(full_df, pnl_df, driver_detail, drivers_df,
                          last_actual, forecast_periods, flags,
-                         sensitivity=sensitivity)
+                         sensitivity=sensitivity, mode=mode)
     return prompt.system, prompt.user
 
 
@@ -541,12 +558,16 @@ class ModelCallFailed(RuntimeError):
         super().__init__(model_failure_message(code))
 
 
-def call_claude(system_prompt, user_prompt):
+def call_claude(system_prompt, user_prompt, slots=None):
     """
     Send the prompts through src/model_call.py and return its CallResult:
     the commentary, the token counts, the stop reason and the model that
     served it. A failure code raises ModelCallFailed, and nothing the model
     wrote is printed.
+
+    slots is a slots-mode prompt's {key: value} (Step 10b): the commentary
+    printed is then the filled text, with the fixed line under it. The
+    CallResult keeps the model's own, slotted, text.
     """
     print("\n[..] Calling Claude API ({}, effort {})...".format(MODEL, EFFORT))
 
@@ -556,12 +577,13 @@ def call_claude(system_prompt, user_prompt):
 
     input_tokens  = result.input_tokens
     output_tokens = result.output_tokens
+    shown = result.text if slots is None else fill(result.text, slots).text
 
     # The short-output rule reads the words shown, not the output tokens,
     # which on the model in config.py include the thinking (Step 9g)
-    if is_short(result.text):
+    if is_short(shown):
         print("[WARN] Unusually short commentary ({} words, under {}). "
-              "Review output.".format(word_count(result.text), LOW_WORD_FLOOR))
+              "Review output.".format(word_count(shown), LOW_WORD_FLOOR))
 
     approx_cost = estimate_cost(input_tokens, output_tokens,
                                 model=result.costed_model)["usd"]
@@ -575,7 +597,9 @@ def call_claude(system_prompt, user_prompt):
     print("\n{}".format("=" * 60))
     print("ROLLING FORECAST COMMENTARY — {}".format(DEFAULT_ENTITY))
     print("{}".format("=" * 60))
-    print(result.text)
+    print(shown)
+    if slots is not None:
+        print(FILLED_LINE)
     print("{}".format("=" * 60))
 
     return result

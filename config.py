@@ -77,6 +77,12 @@ CUSTOMER_FILE    = DATA_DIR / "customer_targets.csv"
 SENSITIVITY_GROWTH_STEP = 0.02
 SENSITIVITY_COGS_STEP   = 0.01
 
+# How the prompt gives the numbers (Step 10b, the slot pilot): "figures", the
+# default, gives each number written out; "slots" gives each number as a key
+# with its value, the model writes the key, and Python fills in the value.
+# Both call paths (main.py and the Forecast page) read it at the call.
+NUMBERS_MODE = "figures"
+
 # Validation thresholds for output sanity checks
 MAX_COGS_MARGIN  = 1.0          # COGS cannot exceed 100% of Revenue
 MAX_REVENUE      = 10_000_000   # flag if any single month exceeds this

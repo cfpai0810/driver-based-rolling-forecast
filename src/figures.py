@@ -49,6 +49,7 @@ from config import (
 )
 from src.checks import COUNT, MONEY, PERCENT, Figure, Flag, check_text
 from src.hashing import file_sha256
+from src.slots import blank_filled, unknown_flags
 from src.step2_forecast_engine import derive_figures
 
 CHECKS_FILE = Path(__file__).with_name("checks.py")
@@ -300,6 +301,18 @@ def check(text, run: RunFigures) -> list[Flag]:
     never changed. strict_names is left at its default, False."""
     return check_text(text, run.figures, currency=run.currency,
                       labels=run.labels)
+
+
+def check_filled(filled, run: RunFigures) -> list[Flag]:
+    """The figure check over a slots-mode reply, filled (Step 10b): first one
+    flag per slot that names no key ("The model named a figure that does not
+    exist: KEY."), then the check over the filled text with each filled
+    value blanked. The filled values are right by construction, so the
+    numeric check skips them; direction words are still read, and a number
+    typed outside a slot is read as in figures mode."""
+    return unknown_flags(filled) + check_text(
+        blank_filled(filled), run.figures, currency=run.currency,
+        labels=run.labels)
 
 
 def flag_records(flags) -> list[dict]:

@@ -2,7 +2,12 @@
 
 10a  no new arithmetic: the rule in the system prompt, the derived figures
      and the engine's sensitivity in the prompt, on both call paths, and
-     every new figure in the figure list.
+     every new figure in the figure list;
+10b  the slot pilot: config.NUMBERS_MODE, the slots prompt, filling, the
+     check on the filled text, the audit line, the sign-off and the page;
+10c  Step 9's carried items: the exact-half sentence, no truncated reason,
+     the README's rates;
+10d  the live check, twice: figures, then slots.
 
 No test reaches the network or needs a key: a fake client plays the model.
 """
@@ -24,6 +29,11 @@ RULE = ("Use only the figures given. Do not work out any new figure: no totals, 
         "shares, averages, differences, growth rates or what-ifs of your own. If a "
         "figure you want is not given, make the point without a number.")
 WHAT_IF = "For a what-if, use only the sensitivity block."
+SLOTS_RULE = ("Write every number as its key in braces, exactly as listed, for example "
+              "{revenue.h2}. Never type a digit yourself, except in a date or a period "
+              "name. Python fills in each value.")
+FILLED_LINE = ("In this text, every number in a slot was filled in by Python from its "
+               "own figures.")
 RISK_BULLET = ("The assumption to challenge most, the scenario from the sensitivity "
                "block that would most change the outlook, the metric to watch.")
 
@@ -100,12 +110,12 @@ def sample():
     return _forecast()
 
 
-def _prompt(run, drivers=None):
+def _prompt(run, mode="figures", drivers=None):
     from src.step3_ai_engine import make_prompt
     return make_prompt(run["full"], run["pnl"], run["detail"],
                        run["drivers"] if drivers is None else drivers,
                        run["last"], run["periods"], run["flags"],
-                       sensitivity=run["sens"])
+                       sensitivity=run["sens"], mode=mode)
 
 
 def _block(text, tag):
@@ -126,12 +136,14 @@ def _figures_of(run, **kwargs):
 class Test10aTheRule:
     """Line 1: the rule text once in the system prompt, and P2's sentence."""
 
-    def test_line1_the_rule_once(self, sample):
+    @pytest.mark.parametrize("mode", ["figures", "slots"])
+    def test_line1_the_rule_once(self, sample, mode):
         from src.step3_ai_engine import NO_NEW_ARITHMETIC, WHAT_IF_RULE
         assert NO_NEW_ARITHMETIC == RULE and WHAT_IF_RULE == WHAT_IF
-        system = _prompt(sample).system
+        system = _prompt(sample, mode).system
         assert system.count(RULE) == 1
         assert system.count(WHAT_IF) == 1
+        assert system.count(SLOTS_RULE) == (1 if mode == "slots" else 0)
 
     def test_line3_the_risk_bullet_names_the_sensitivity_block(self, sample):
         system = _prompt(sample).system
@@ -232,8 +244,8 @@ class Test10aTheBlocks:
         edited = _forecast(overrides)
         expected = {
             "derived_figures": render(_derived_lines(edited["full"], edited["pnl"],
-                                                     edited["periods"]))[0],
-            "sensitivity": render(_sensitivity_lines(edited["sens"]))[0],
+                                                     edited["periods"]), "figures")[0],
+            "sensitivity": render(_sensitivity_lines(edited["sens"]), "figures")[0],
         }
         for tag in ("derived_figures", "sensitivity"):
             assert _block(sent, tag) == expected[tag]
@@ -252,19 +264,14 @@ _KEY_NAMES = {
 }
 
 
-def _new_numbers(run, prompt):
-    """{key: value} for every number Step 10a added to the prompt: the keys
-    first met in the derived block and the sensitivity block, and the cost
-    per head."""
-    from src.slots import render
-    from src.step3_ai_engine import (_cac_lines, _driver_lines, _headcount_lines,
-                                     _pnl_lines, _seasonality_lines)
-    _, earlier = render([*_pnl_lines(run["pnl"], run["periods"]),
-                         *_seasonality_lines(run["detail"]),
-                         *_headcount_lines(run["detail"]), *_cac_lines(run["detail"]),
-                         *_driver_lines(run["drivers"])])
-    return {k: v for k, v in prompt.slots.items()
-            if k not in earlier or k.startswith("cost_per_head.")}
+def _new_numbers(prompt):
+    """{key: value} for every number Step 10a added to the prompt: the
+    derived block, the sensitivity block and the cost per head."""
+    keys = set()
+    for tag in ("derived_figures", "sensitivity"):
+        keys |= set(re.findall(r"\{([^{}\n]+)\} = ", _block(prompt.user, tag)))
+    keys |= {k for k in prompt.slots if k.startswith("cost_per_head.")}
+    return {k: prompt.slots[k] for k in prompt.slots if k in keys}
 
 
 def _sentence(key, value):
@@ -298,8 +305,8 @@ class Test10aTheFigureList:
 
     def test_line6_every_new_number_gives_no_flag(self, sample):
         from src import figures
-        prompt = _prompt(sample)
-        new = _new_numbers(sample, prompt)
+        prompt = _prompt(sample, "slots")
+        new = _new_numbers(prompt)
         assert len(new) == 58
         run = _figures_of(sample)
         # With the currency code, as a slot writes it, and without, as the
@@ -356,6 +363,334 @@ class Test10aTheFigureList:
     def test_line7_the_stored_example_is_byte_for_byte(self):
         from src.hashing import file_sha256
         assert file_sha256(ROOT / "streamlit_app" / "lib" / "example_run.py") == EXAMPLE_SHA256
+
+
+# =============================================================================
+# 10b: the slot pilot
+# =============================================================================
+
+def _defs(user):
+    """Every "{key} = value" line of a slots prompt, in order."""
+    return re.findall(r"^  \{([^{}\n]+)\} = (.+)$", user, flags=re.MULTILINE)
+
+
+# A number in the figures prompt that is a label's, not a figure: a period,
+# a year, a month's index name, "12 months", "12M"
+_LABEL_NUMBERS = re.compile(
+    r"\d{4}-\d{2}|(?<![\d,.])(?:19|20)\d{2}(?![\d,.])|Month \d{2}|[QH]\d"
+    r"|12 months|12M|6-month")
+_NUMBER = re.compile(r"(?<![\w.])[-+]?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(%)?")
+
+
+def _numbers(text):
+    """The figures in a text, as (size, per cent): sign and currency left out."""
+    text = _LABEL_NUMBERS.sub(" ", text)
+    return {(Decimal((m.group(1) + (m.group(2) or "")).replace(",", "")), bool(m.group(3)))
+            for m in _NUMBER.finditer(text)}
+
+
+class Test10bTheSlotsPrompt:
+    """Line 8: the mode switch, and the closed list of keys."""
+
+    def test_line8_figures_is_the_default(self):
+        import config
+        from src import slots
+        assert config.NUMBERS_MODE == "figures"
+        assert slots.numbers_mode() == "figures"
+        assert slots.MODES == ("figures", "slots")
+
+    def test_line8_an_unknown_mode_stops(self, monkeypatch):
+        import config
+        from src import slots
+        monkeypatch.setattr(config, "NUMBERS_MODE", "digits")
+        with pytest.raises(ValueError, match="must be 'figures' or 'slots'"):
+            slots.numbers_mode()
+
+    def test_line8_every_number_has_one_key_that_resolves(self, sample):
+        prompt = _prompt(sample, "slots")
+        defs = _defs(prompt.user)
+        keys = [k for k, _ in defs]
+        # Each key defined once, each with the value the table fills in
+        assert len(keys) == len(set(keys)) == len(prompt.slots) == 165
+        assert dict(defs) == prompt.slots
+        # Every key named anywhere resolves
+        named = set(re.findall(r"\{([^{}\n]+)\}", prompt.user))
+        assert named <= set(prompt.slots)
+        # No number is left outside a key, but a date or a period name
+        from src.slots import digits_outside_slots
+        body = re.sub(r"^  \{[^{}\n]+\} = .+$", "", prompt.user, flags=re.MULTILINE)
+        assert digits_outside_slots(body) == 0
+
+    def test_line8_the_keys_are_exactly_the_figures_prompts_numbers(self, sample):
+        figures_user = _prompt(sample, "figures").user
+        slots_prompt = _prompt(sample, "slots")
+        assert _numbers(figures_user) == {
+            n for value in slots_prompt.slots.values() for n in _numbers(value)}
+
+    def test_line8_the_brief_keys(self, sample):
+        slots = _prompt(sample, "slots").slots
+        assert slots["revenue.h2"] == "EUR 8,490,872"
+        for code in ("revenue", "cogs", "gross_profit", "personnel", "marketing", "it",
+                     "rnd", "opex", "ebit"):
+            for period in ("2026_07", "2026_08", "2026_09", "2026_10", "2026_11",
+                           "2026_12", "q3", "q4", "h2"):
+                assert "{}.{}".format(code, period) in slots
+        assert slots["share_q3.revenue"] == "45.0%"
+        assert slots["share_opex.rnd"] == "42.4%"
+        assert slots["gross_margin.2026_07"] == "58.2%"
+        assert slots["growth"] == "12%" and slots["cac"] == "EUR 1,200"
+        assert slots["campaign_fixed"] == "EUR 25,000"
+        assert slots["cost_per_head.month"] == "EUR 6,500"
+        assert [slots["season.{:02d}".format(m)] for m in (1, 12)] == ["0.859", "1.227"]
+        assert slots["sens.growth_10.ebit"] == "EUR -88,244"
+        assert slots["sens.cogs_42_8.gross_profit"] == "EUR -84,909"
+
+    def test_line8_both_paths_use_the_slots_prompt(self, sample, cli, capsys, monkeypatch):
+        import config
+        monkeypatch.setattr(config, "NUMBERS_MODE", "slots")
+        outcome = fakes.reply([fakes.text_block(SLOTTED)])
+        code, _, _, client, _ = cli(outcome, capsys)
+        assert code == 0
+        at, page_client = _live(outcome)
+        expected = _prompt(sample, "slots")
+        for request in (client.requests[0], page_client.requests[0]):
+            assert request["system"] == expected.system
+            assert request["messages"][0]["content"] == expected.user
+
+    def test_line8_the_page_path_with_edited_drivers_in_slots(self, monkeypatch):
+        import config
+        monkeypatch.setattr(config, "NUMBERS_MODE", "slots")
+        client = fakes.RecordingClient(fakes.reply([fakes.text_block(SLOTTED)]))
+        at = _app()
+        at.run()
+        at.number_input(key="value_revenue").set_value(15.0)
+        next(b for b in at.button if b.label == "Re-forecast").click().run()
+        at.session_state["live_client"] = client
+        at.run()
+        next(b for b in at.button if b.label == "Write commentary").click().run()
+        assert not at.exception
+        sent = client.requests[0]["messages"][0]["content"]
+        assert "  {growth} = 15%" in sent and "  {sens.growth_13.rate} = 13%" in sent
+        assert SLOTS_RULE in client.requests[0]["system"]
+
+
+# Fake slotted replies (line 9)
+SLOTTED = ("FORECAST OVERVIEW\nH2 2026 revenue is {revenue.h2}, with gross profit of "
+           "{gross_profit.h2} at a {gross_margin.h2} margin and operating profit of "
+           "{ebit.h2} at {ebit_margin.h2}. August is the weakest month at "
+           "{ebit.2026_08}. Q4 carries {share_q4.ebit} of H2 operating profit.\n\n"
+           "KEY RISKS AND RECOMMENDATIONS\n- **Revenue growth of "
+           "{sens.growth_10.rate} instead of {growth}** would move EBIT by "
+           "{sens.growth_10.ebit}.\n\nDATA FLAGS\nNo flags raised.")
+FILLED = ("FORECAST OVERVIEW\nH2 2026 revenue is EUR 8,490,872, with gross profit of "
+          "EUR 4,941,688 at a 58.2% margin and operating profit of EUR 542,191 at "
+          "6.4%. August is the weakest month at EUR 22,354. Q4 carries 71.2% of H2 "
+          "operating profit.\n\nKEY RISKS AND RECOMMENDATIONS\n- **Revenue growth of "
+          "10% instead of 12%** would move EBIT by EUR -88,244.\n\nDATA FLAGS\n"
+          "No flags raised.")
+UNKNOWN = SLOTTED.replace("{share_q4.ebit}", "{share_q5.ebit}")
+UNKNOWN_FILLED = FILLED.replace("71.2%", "[unknown figure: share_q5.ebit]")
+UNKNOWN_REASON = "The model named a figure that does not exist: share_q5.ebit."
+TYPED = SLOTTED.replace("August is the weakest month at {ebit.2026_08}.",
+                        "August is the weakest month at EUR 23,354.")
+WORDED = SLOTTED.replace("August is the weakest month at {ebit.2026_08}.",
+                        "August EBIT is a loss of {ebit.2026_08}.")
+LONE = SLOTTED.replace("No flags raised.", "No flags raised { as the data shows.")
+
+
+def _kinds(flags):
+    return [(f.kind, f.text, f.figure) for f in flags]
+
+
+class Test10bFilling:
+    """Line 9: the fakes, unit by unit; each also on both paths below."""
+
+    def test_all_known_slots_fill_exactly(self, sample):
+        from src import figures, slots
+        prompt = _prompt(sample, "slots")
+        filled = slots.fill(SLOTTED, prompt.slots)
+        assert filled.text == FILLED
+        assert filled.unknown == ()
+        assert filled.used == ("revenue.h2", "gross_profit.h2", "gross_margin.h2", "ebit.h2",
+                               "ebit_margin.h2", "ebit.2026_08", "share_q4.ebit",
+                               "sens.growth_10.rate", "growth", "sens.growth_10.ebit")
+        assert figures.check_filled(filled, _figures_of(sample)) == []
+
+    def test_an_unknown_slot_is_never_filled(self, sample):
+        from src import figures, slots
+        filled = slots.fill(UNKNOWN, _prompt(sample, "slots").slots)
+        assert filled.text == UNKNOWN_FILLED and filled.unknown == ("share_q5.ebit",)
+        flags = figures.check_filled(filled, _figures_of(sample))
+        assert [f.reason for f in flags] == [UNKNOWN_REASON]
+        assert figures.box_lines(flags) == [UNKNOWN_REASON]
+
+    @pytest.mark.parametrize("slot", ["{Revenue.h2}", "{ revenue.h2 }", "{revenue.H2}",
+                                      "{revenue.h2.}", "{revenue h2}", "{8,490,872}"])
+    def test_a_near_miss_is_unknown_not_guessed(self, sample, slot):
+        from src import slots
+        filled = slots.fill("Revenue is {}.".format(slot), _prompt(sample, "slots").slots)
+        assert filled.text == "Revenue is [unknown figure: {}].".format(slot[1:-1])
+        assert "8,490,872" not in filled.text.replace(slot[1:-1], "")
+
+    @pytest.mark.parametrize("text", ["No flags { raised.", "No flags } raised.",
+                                      "Revenue is {revenue.h2", "Revenue is revenue.h2}",
+                                      "{}", "{\n}"])
+    def test_a_lone_brace_is_left_as_written(self, sample, text):
+        from src import slots
+        filled = slots.fill(text, _prompt(sample, "slots").slots)
+        assert filled.text == text and filled.used == filled.unknown == ()
+
+    def test_a_slot_inside_braces(self, sample):
+        from src import slots
+        filled = slots.fill("{{revenue.h2}}", _prompt(sample, "slots").slots)
+        assert filled.text == "{EUR 8,490,872}"
+
+    def test_a_wrong_number_typed_outside_a_slot_is_flagged(self, sample):
+        from src import figures, slots
+        filled = slots.fill(TYPED, _prompt(sample, "slots").slots)
+        assert _kinds(figures.check_filled(filled, _figures_of(sample))) == [
+            ("numeric", "EUR 23,354", None)]
+
+    def test_a_wrong_direction_word_beside_a_slot_is_flagged(self, sample):
+        from src import figures, slots
+        filled = slots.fill(WORDED, _prompt(sample, "slots").slots)
+        assert _kinds(figures.check_filled(filled, _figures_of(sample))) == [
+            ("direction", "loss", "EBIT")]
+
+    def test_a_filled_value_never_hides_a_typed_number(self, sample):
+        """A filled "2" (the hires) does not mask the "2" of a typed "2.5%"."""
+        from src import figures, slots
+        filled = slots.fill("Personnel Cost: {headcount.2026_07.hires} hires, and "
+                            "personnel is 2.9% of revenue.", _prompt(sample, "slots").slots)
+        assert filled.text.startswith("Personnel Cost: 2 hires")
+        assert _kinds(figures.check_filled(filled, _figures_of(sample))) == [
+            ("numeric", "2.9%", "personnel")]
+
+    def test_digits_outside_slots(self):
+        from src.slots import digits_outside_slots
+        assert digits_outside_slots(SLOTTED) == 0
+        assert digits_outside_slots(TYPED) == 5
+        assert digits_outside_slots("In 2026-08, Q3 and H2 2026, on 15 June: 3 hires") == 1
+
+
+def _signed(at):
+    at.text_input(key="_signoff_reviewer").input("A. Reviewer").run()
+    at.text_input(key="_signoff_sign").input("SIGN").run()
+    at.button(key="_signoff_button").click().run()
+    assert not at.exception
+
+
+class Test10bOnBothPaths:
+    """Lines 9 and 10: the fakes on the command line and the page, the audit
+    line, the sign-off and the fixed line."""
+
+    @pytest.fixture(autouse=True)
+    def slots_mode(self, monkeypatch):
+        import config
+        monkeypatch.setattr(config, "NUMBERS_MODE", "slots")
+
+    @pytest.mark.parametrize("reply, shown, kinds", [
+        (SLOTTED, FILLED, []),
+        (UNKNOWN, UNKNOWN_FILLED, [("slot", "[unknown figure: share_q5.ebit]", None)]),
+        (TYPED, FILLED.replace("EUR 22,354", "EUR 23,354"),
+         [("numeric", "EUR 23,354", None)]),
+        (WORDED, FILLED.replace("August is the weakest month at EUR 22,354.",
+                                "August EBIT is a loss of EUR 22,354."),
+         [("direction", "loss", "EBIT")]),
+        (LONE, FILLED.replace("No flags raised.", "No flags raised { as the data shows."),
+         []),
+    ], ids=["all known", "unknown", "typed number", "direction word", "lone brace"])
+    def test_line9_on_the_command_line(self, cli, capsys, reply, shown, kinds):
+        from src.lineage import text_sha256
+        code, stdout, (line,), client, read = cli(
+            fakes.reply([fakes.text_block(reply)]), capsys)
+        assert code == 0
+        assert shown in stdout and FILLED_LINE in stdout
+        assert reply not in stdout
+        assert [(f["kind"], f["text"], f["figure"]) for f in line["figure_check"]] == kinds
+        if kinds and kinds[0][0] == "slot":
+            assert UNKNOWN_REASON in stdout
+        # Line 10: the audit line keeps both texts, hashed, and the slots
+        assert line["numbers_mode"] == "slots"
+        assert line["slotted_text"] == reply and line["filled_text"] == shown
+        assert line["slotted_text_sha256"] == text_sha256(reply)
+        assert line["filled_text_sha256"] == text_sha256(shown)
+        assert line["commentary_sha256"] == text_sha256(shown)
+        assert line["slots_unknown"] == (["share_q5.ebit"] if reply == UNKNOWN else [])
+        assert "revenue.h2" in line["slots_used"]
+
+    def test_line10_the_command_line_sign_off_signs_the_filled_text(self, cli, capsys,
+                                                                    monkeypatch):
+        import review
+        import src.step4_output_writer as writer
+        from src.lineage import text_sha256
+        code, _, (line,), _, _ = cli(fakes.reply([fakes.text_block(SLOTTED)]), capsys)
+        monkeypatch.setattr(review, "AUDIT_LOG", writer.AUDIT_LOG)
+        review.mark_reviewed("A. Reviewer")
+        signed = json.loads(writer.AUDIT_LOG.read_text(encoding="utf-8").splitlines()[-1])
+        assert signed["signed_text_sha256"] == text_sha256(FILLED)
+        assert signed["signed_text_sha256"] != text_sha256(SLOTTED)
+
+    @pytest.mark.parametrize("reply, shown, kinds", [
+        (SLOTTED, FILLED, []),
+        (UNKNOWN, UNKNOWN_FILLED, [("slot", "[unknown figure: share_q5.ebit]", None)]),
+        (TYPED, FILLED.replace("EUR 22,354", "EUR 23,354"),
+         [("numeric", "EUR 23,354", None)]),
+        (WORDED, FILLED.replace("August is the weakest month at EUR 22,354.",
+                                "August EBIT is a loss of EUR 22,354."),
+         [("direction", "loss", "EBIT")]),
+        (LONE, FILLED.replace("No flags raised.", "No flags raised { as the data shows."),
+         []),
+    ], ids=["all known", "unknown", "typed number", "direction word", "lone brace"])
+    def test_line9_on_the_page(self, reply, shown, kinds):
+        from src.lineage import text_sha256
+        from streamlit_app.lib.figure_box import figure_box_html
+        at, _ = _live(fakes.reply([fakes.text_block(reply)]))
+        assert at.session_state["_commentary_text"] == shown
+        flags = at.session_state["_commentary_flags"]
+        assert _kinds(flags) == kinds
+        assert figure_box_html(flags) in _run_markdown(at)
+        if reply == UNKNOWN:
+            assert UNKNOWN_REASON in figure_box_html(flags)
+        # The fixed line, under the text
+        assert FILLED_LINE in [c.value for c in at.tabs[1].caption]
+        # Line 10: the session audit row, then the sign-off of the filled text
+        (row,) = at.session_state["forecast_audit"]
+        assert row["slotted_text"] == reply and row["filled_text"] == shown
+        assert row["slotted_text_sha256"] == text_sha256(reply)
+        assert row["filled_text_sha256"] == text_sha256(shown)
+        assert row["slots_unknown"] == (["share_q5.ebit"] if reply == UNKNOWN else [])
+        _signed(at)
+        (row,) = at.session_state["forecast_audit"]
+        assert row["status"] == "final"
+        assert row["signed_text_sha256"] == text_sha256(shown)
+
+    @pytest.mark.parametrize("name, outcome, code, shown", OUTCOMES[2:], ids=IDS[2:])
+    def test_line9_every_failure_shows_nothing_on_the_command_line(
+            self, cli, capsys, name, outcome, code, shown):
+        exit_code, stdout, lines, _, read = cli(outcome, capsys)
+        assert exit_code == 1 and lines == [] and read == []
+        assert FILLED_LINE not in stdout
+
+    @pytest.mark.parametrize("name, outcome, code, shown", OUTCOMES[2:], ids=IDS[2:])
+    def test_line9_every_failure_shows_nothing_on_the_page(self, name, outcome, code,
+                                                            shown):
+        at, _ = _live(outcome)
+        assert "_commentary_text" not in at.session_state
+        assert FILLED_LINE not in [c.value for c in at.tabs[1].caption]
+        try:
+            rows = at.session_state["forecast_audit"]
+        except KeyError:
+            rows = []
+        assert rows == []
+
+    def test_the_figures_mode_page_shows_no_fixed_line(self, monkeypatch):
+        import config
+        monkeypatch.setattr(config, "NUMBERS_MODE", "figures")
+        at, _ = _live(fakes.reply([fakes.text_block(TEXT)]))
+        assert FILLED_LINE not in [c.value for c in at.tabs[1].caption]
+        (row,) = at.session_state["forecast_audit"]
+        assert "slotted_text" not in row
 
 
 # =============================================================================

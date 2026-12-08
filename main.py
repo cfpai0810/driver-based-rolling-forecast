@@ -20,7 +20,7 @@ from src.step3_ai_engine       import make_prompt, call_claude, ModelCallFailed
 from src.step4_output_writer   import (
     write_output, write_pdf, export_pnl_csv, run_input_files,
 )
-from src import figures
+from src import figures, slots
 from config import (
     ACTUALS_FILE,
     DRIVER_FILE,
@@ -60,31 +60,41 @@ if __name__ == "__main__":
     # Step 4: Roll up into a simplified P&L
     pnl_df = build_pnl(full_df, forecast_periods)
 
-    # Step 5: Build prompts, with the engine's sensitivity (Step 10a)
+    # Step 5: Build prompts, with the engine's sensitivity (Step 10a), in
+    # config.NUMBERS_MODE (Step 10b)
     sensitivity = run_sensitivity(
         actuals_df, drivers_df, operational_df, headcount_df, customer_df,
         last_actual, forecast_periods, seasonal_year)
     prompt = make_prompt(
         full_df, pnl_df, driver_detail, drivers_df,
         last_actual, forecast_periods, flags, sensitivity=sensitivity,
+        mode=slots.numbers_mode(),
     )
+    slot_table = prompt.slots if prompt.mode == "slots" else None
 
     # Step 6: Call Claude. A failed call ends the run with one plain line
     # and writes nothing (Step 9a)
     try:
-        result = call_claude(prompt.system, prompt.user)
+        result = call_claude(prompt.system, prompt.user, slots=slot_table)
     except ModelCallFailed as failure:
         print("\n[STOP] {}".format(failure))
         sys.exit(1)
-    commentary = result.text
     tok_in, tok_out = result.input_tokens, result.output_tokens
 
     # Step 6b: The figure check on the commentary, printed after it (Step
-    # 9b), against the prompt's own figures (Step 10a)
-    figure_flags = figures.check(commentary, figures.build(
+    # 9b). In slots mode the commentary is the filled text (Step 10b)
+    run_figures = figures.build(
         full_df, pnl_df, driver_detail, drivers_df, flags,
         last_actual, forecast_periods, headcount_df, customer_df,
-        sensitivity=sensitivity))
+        sensitivity=sensitivity)
+    filled = None
+    if slot_table is None:
+        commentary = result.text
+        figure_flags = figures.check(commentary, run_figures)
+    else:
+        filled = slots.fill(result.text, slot_table)
+        commentary = filled.text
+        figure_flags = figures.check_filled(filled, run_figures)
     print("\n{}".format(figures.BOX_TITLE.upper()))
     for line in figures.box_lines(figure_flags):
         print("  - {}".format(line))
@@ -95,7 +105,7 @@ if __name__ == "__main__":
         tok_in, tok_out, result.stop_reason,
         last_actual, forecast_periods, seasonal_year,
         model=result.costed_model, figure_flags=figure_flags,
-        input_files=input_files,
+        input_files=input_files, filled=filled,
     )
 
     # Step 8: Write PDF

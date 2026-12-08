@@ -19,7 +19,8 @@ AUDIT_KEY = "forecast_audit"
 def build_audit_record(eff_drivers_df, fingerprint, actuals_hash, driver_hash,
                        flags, has_commentary=False, tok_in=0, tok_out=0,
                        stop_reason=None, overrides=None, model=None,
-                       figure_flags=(), input_files=None, commentary=""):
+                       figure_flags=(), input_files=None, commentary="",
+                       filled=None):
     """Build an audit record dict. Pure function, no Streamlit dependency.
 
     Parameters
@@ -51,6 +52,10 @@ def build_audit_record(eff_drivers_df, fingerprint, actuals_hash, driver_hash,
     commentary : str
         The commentary shown (Step 9g): the short-output rule reads its
         words, not tok_out.
+    filled : Filled or None
+        A slots-mode reply, filled (src/slots.py, Step 10b): the row then
+        keeps the slotted and filled texts with their SHA-256, and the slots
+        used and unknown. commentary is the filled text.
     """
     from config import EFFORT, MODEL
     from src import figures
@@ -87,6 +92,8 @@ def build_audit_record(eff_drivers_df, fingerprint, actuals_hash, driver_hash,
             flags, stop_reason, commentary, has_commentary,
         ),
     }
+    if filled is not None:
+        record.update(filled.record())
     return record
 
 

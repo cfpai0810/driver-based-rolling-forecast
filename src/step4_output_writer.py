@@ -520,7 +520,8 @@ def update_audit_csv(csv_path):
 
 def write_output(commentary, full_df, flags, tok_in, tok_out,
                  stop_reason, last_actual, forecast_periods, seasonal_year=None,
-                 *, model=MODEL, figure_flags=(), input_files=None):
+                 *, model=MODEL, figure_flags=(), input_files=None,
+                 filled=None):
     """
     Write commentary to a timestamped text file and append one JSONL
     audit record per run.
@@ -542,6 +543,10 @@ def write_output(commentary, full_df, flags, tok_in, tok_out,
         figure_flags:        the figure check's flags on the commentary (9b)
         input_files:         {path: SHA-256} of the inputs the run read (9c);
                              None hashes the five input files in config.py
+        filled:              a slots-mode reply, filled (src/slots.py, Step
+                             10b): the audit line then keeps the slotted and
+                             filled texts with their SHA-256, and the slots
+                             used and unknown; commentary is the filled text
 
     Returns:
         output_path:  Path to the written commentary text file
@@ -619,6 +624,8 @@ def write_output(commentary, full_df, flags, tok_in, tok_out,
         "human_reviewed":   False,
         "requires_review":  requires_review,
     }
+    if filled is not None:
+        audit_record.update(filled.record())
 
     with open(AUDIT_LOG, "a", encoding="utf-8") as f:
         f.write(json.dumps(audit_record) + "\n")

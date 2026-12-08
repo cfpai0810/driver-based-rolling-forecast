@@ -19,6 +19,10 @@
 # (margin_pct) depends on the same-period revenue figure.
 # =============================================================================
 
+import contextlib
+import io
+from dataclasses import dataclass
+
 import pandas as pd
 
 from config import (
@@ -28,6 +32,8 @@ from config import (
     REVENUE_ITEMS,
     COGS_ITEMS,
     OPEX_ITEMS,
+    SENSITIVITY_COGS_STEP,
+    SENSITIVITY_GROWTH_STEP,
 )
 
 
@@ -495,3 +501,176 @@ def build_pnl(full_df, forecast_periods):
         total_ebit, ebit_margin))
 
     return pnl_df
+
+
+# =============================================================================
+# Step 10a: the figures the prompt gives so the model works out none itself
+# =============================================================================
+# Each figure below is worked from the run's own values (the P&L as build_pnl
+# holds it, the actuals as loaded) and rounded once, where the prompt writes
+# it: never summed from rounded figures.
+
+# The calendar quarter of a month ("2026-07" is Q3)
+def _quarter(period):
+    return "Q{}".format((int(period.split("-")[1]) - 1) // 3 + 1)
+
+
+def quarters(forecast_periods):
+    """The forecast's calendar quarters, in order: [(name, [periods])]. A
+    quarter the horizon only partly covers holds the months it covers."""
+    found = {}
+    for period in forecast_periods:
+        found.setdefault(_quarter(period), []).append(period)
+    return list(found.items())
+
+
+@dataclass(frozen=True)
+class Derived:
+    """The derived figures the prompt gives (Step 10a), unrounded; a share or
+    margin is a percentage (45.0488 for 45.0%)."""
+    quarters: tuple              # ((name, (periods...)), ...)
+    quarter_totals: dict         # {line: {quarter: value}}
+    quarter_shares: dict         # {line: {quarter: share of the half}}
+    opex_shares: dict            # {line: share of Total OpEx}
+    gross_margins: dict          # {period: margin}
+    ebit_margins: dict           # {period: margin}
+    half_margins: dict           # {"gross": margin, "ebit": margin}
+    trailing_average: object     # the trailing 12 months' average revenue, or None
+    forecast_average: float      # the forecast's average monthly revenue
+
+
+# The lines whose share of the half the prompt gives, quarter by quarter
+SHARE_LINES = ("Revenue", "Operating Profit (EBIT)")
+
+
+def _share(part, whole):
+    return part / whole * 100
+
+
+def derive_figures(full_df, pnl_df, forecast_periods):
+    """The derived figures for one forecast: quarter totals; Revenue's and
+    EBIT's share of the half by quarter, where the half and every quarter
+    are positive; each OpEx line's share of Total OpEx; the gross and EBIT
+    margin by month and for the half; and average monthly revenue, over the
+    trailing twelve months of actuals and over the forecast."""
+    rows = {row["line"]: row for _, row in pnl_df.iterrows()}
+    qs = quarters(forecast_periods)
+
+    totals = {line: {name: sum(float(row[p]) for p in periods)
+                     for name, periods in qs}
+              for line, row in rows.items()}
+
+    shares = {}
+    for line in SHARE_LINES:
+        if line not in rows:
+            continue
+        half = float(rows[line]["total"])
+        if half > 0 and all(v >= 0 for v in totals[line].values()):
+            shares[line] = {name: _share(v, half)
+                            for name, v in totals[line].items()}
+
+    opex_shares = {}
+    if "Total OpEx" in rows:
+        opex = float(rows["Total OpEx"]["total"])
+        lines = [line for line in OPEX_ITEMS if line in rows]
+        if opex > 0 and all(float(rows[line]["total"]) >= 0 for line in lines):
+            opex_shares = {line: _share(float(rows[line]["total"]), opex)
+                           for line in lines}
+
+    gross, ebit, half = {}, {}, {}
+    revenue = rows.get("Revenue")
+    if (revenue is not None and "Gross Profit" in rows
+            and "Operating Profit (EBIT)" in rows
+            and all(float(revenue[p]) for p in forecast_periods + ["total"])):
+        for p in forecast_periods:
+            gross[p] = _share(float(rows["Gross Profit"][p]), float(revenue[p]))
+            ebit[p] = _share(float(rows["Operating Profit (EBIT)"][p]),
+                             float(revenue[p]))
+        half = {"gross": _share(float(rows["Gross Profit"]["total"]),
+                                float(revenue["total"])),
+                "ebit": _share(float(rows["Operating Profit (EBIT)"]["total"]),
+                               float(revenue["total"]))}
+
+    actual = full_df[(full_df["type"] == "actual")
+                     & (full_df["line_item"].isin(REVENUE_ITEMS))]
+    months = sorted(actual["period"].unique())
+    trailing = None
+    if len(months) >= 12:
+        trailing = float(actual[actual["period"].isin(months[-12:])]
+                         ["value"].sum()) / 12
+    forecast_average = (float(revenue["total"]) / len(forecast_periods)
+                        if revenue is not None else 0.0)
+
+    return Derived(
+        quarters=tuple((name, tuple(periods)) for name, periods in qs),
+        quarter_totals=totals, quarter_shares=shares, opex_shares=opex_shares,
+        gross_margins=gross, ebit_margins=ebit, half_margins=half,
+        trailing_average=trailing, forecast_average=forecast_average)
+
+
+# The sensitivity's two drivers: the methods each step moves, and the lines
+# whose change each line gives (a COGS step leaves revenue where it is)
+GROWTH_METHODS = ("seasonal_yoy", "growth_pct", "fixed_growth")
+SENSITIVITY_LINES = (
+    ("Revenue", GROWTH_METHODS, SENSITIVITY_GROWTH_STEP,
+     ("Revenue", "Gross Profit", "Operating Profit (EBIT)")),
+    ("COGS", ("margin_pct",), SENSITIVITY_COGS_STEP,
+     ("Gross Profit", "Operating Profit (EBIT)")),
+)
+
+
+@dataclass(frozen=True)
+class SensitivityLine:
+    """One line of the sensitivity block: the driver moved, its method, its
+    rate and the rate moved to, and each line's change over the half."""
+    driver: str
+    method: str
+    base: float
+    rate: float
+    changes: dict        # {P&L line: change over the half}
+
+
+def _half_totals(actuals_df, drivers_df, operational_df, headcount_df,
+                 customer_df, last_actual, forecast_periods, seasonal_year,
+                 overrides):
+    """The half's total of every P&L line, from a quiet rerun of the engine."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        full_df, _, _ = calculate_forecast(
+            actuals_df, drivers_df, operational_df, headcount_df, customer_df,
+            last_actual, forecast_periods, seasonal_year,
+            driver_overrides=overrides or None)
+        pnl_df = build_pnl(full_df, forecast_periods)
+    return {row["line"]: float(row["total"]) for _, row in pnl_df.iterrows()}
+
+
+def run_sensitivity(actuals_df, drivers_df, operational_df, headcount_df,
+                    customer_df, last_actual, forecast_periods, seasonal_year,
+                    driver_overrides=None):
+    """The sensitivity block, worked by the engine itself: for revenue growth
+    (plus and minus SENSITIVITY_GROWTH_STEP) and COGS as a share of revenue
+    (plus and minus SENSITIVITY_COGS_STEP), the forecast is rerun with that
+    one driver moved and every other driver as the run has it, overrides
+    included, and each line's change is the rerun's half total less the
+    run's. A driver on another method (a fixed COGS, say) has no line.
+    Returns [SensitivityLine], down then up for each driver."""
+    drivers = {row["line_item"]: {"method": row["driver_type"],
+                                  "value": row["driver_value"]}
+               for _, row in drivers_df.iterrows()}
+    drivers.update(driver_overrides or {})
+    args = (actuals_df, drivers_df, operational_df, headcount_df, customer_df,
+            last_actual, forecast_periods, seasonal_year)
+    base = _half_totals(*args, dict(driver_overrides or {}))
+    lines = []
+    for line, methods, step, shown in SENSITIVITY_LINES:
+        driver = drivers.get(line)
+        if driver is None or driver["method"] not in methods:
+            continue
+        rate = float(driver["value"])
+        for moved in (round(rate - step, 10), round(rate + step, 10)):
+            overrides = dict(driver_overrides or {})
+            overrides[line] = {"method": driver["method"], "value": moved}
+            totals = _half_totals(*args, overrides)
+            lines.append(SensitivityLine(
+                driver=line, method=driver["method"], base=rate, rate=moved,
+                changes={k: totals[k] - base[k] for k in shown}))
+    return lines

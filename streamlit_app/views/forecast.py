@@ -60,7 +60,7 @@ from streamlit_app.lib.example_run import EXAMPLE
 from streamlit_app.lib.figure_box import figure_box_html
 from src import figures, lineage
 from src.model_call import call_model
-from src.step3_ai_engine import build_prompt
+from src.step3_ai_engine import make_prompt
 from src.step4_output_writer import (
     build_pdf_bytes, build_csv_bytes, compute_data_hashes, check_requires_review,
     LOW_WORD_FLOOR, is_short, word_count,
@@ -75,7 +75,9 @@ from src.step1_data_loader import (
     load_actuals, load_drivers, detect_boundary,
     load_operational_actuals, load_headcount_schedule, load_customer_targets,
 )
-from src.step2_forecast_engine import calculate_forecast, build_pnl
+from src.step2_forecast_engine import (
+    calculate_forecast, build_pnl, run_sensitivity,
+)
 from config import (
     ACTUALS_FILE, DRIVER_FILE, OPERATIONAL_FILE, HEADCOUNT_FILE,
     CUSTOMER_FILE, CURRENCY_SYMBOL, REVENUE_ITEMS, COGS_ITEMS, OPEX_ITEMS,
@@ -111,6 +113,17 @@ def _base_forecast():
     )
     pnl_df = build_pnl(full_df, forecast_periods)
     return full_df, pnl_df, driver_detail, flags, last_actual, forecast_periods
+
+
+def _sensitivity(overrides):
+    """The engine's sensitivity for the forecast on screen (Step 10a): the
+    base forecast's, or the edited drivers' when overrides are given."""
+    (actuals_df, drivers_df, operational, headcount, customers,
+     last_actual, forecast_periods, seasonal_year) = _load_data()
+    return run_sensitivity(
+        actuals_df, drivers_df, operational, headcount, customers,
+        last_actual, forecast_periods, seasonal_year,
+        driver_overrides=overrides)
 
 
 def _adjusted_forecast(overrides):
@@ -624,13 +637,17 @@ def _commentary_cards(text):
 
 
 def _figure_flags(text, full_df, pnl_df, driver_detail, drivers_df, flags,
-                  last_actual, forecast_periods):
+                  last_actual, forecast_periods, sensitivity=None,
+                  derived=True):
     """The figure check's flags on a commentary, against the figures Python
-    computed for the forecast it describes (Step 9b)."""
+    computed for the forecast it describes (Step 9b), the prompt's derived
+    figures and sensitivity included (Step 10a). The worked example passes
+    derived=False: it was written before the prompt gave them."""
     ld = _load_data()
     return figures.check(text, figures.build(
         full_df, pnl_df, driver_detail, drivers_df, flags, last_actual,
-        forecast_periods, ld[3], ld[4]))
+        forecast_periods, ld[3], ld[4], sensitivity=sensitivity,
+        derived=derived))
 
 
 def _review_reasons(flags, stop_reason, text, has_commentary):
@@ -869,10 +886,12 @@ with _tab_ex:
         st.markdown("#### AI Commentary")
         _commentary_cards(EXAMPLE["commentary"])
         # Step 9b: the stored text never changes; the check runs over it
+        # against the figures of the prompt it was written from (Step 10a)
         _ex_detail, _ex_flags = _base_forecast()[2:4]
         st.markdown(figure_box_html(_figure_flags(
             EXAMPLE["commentary"], _ex_full, _ex_pnl, _ex_detail,
-            _load_data()[1], _ex_flags, _ex_last, _ex_periods)),
+            _load_data()[1], _ex_flags, _ex_last, _ex_periods,
+            derived=False)),
             unsafe_allow_html=True)
         # Costed at the rates of the model that wrote it (Step 9a)
         st.caption(format_cost(EXAMPLE["tokens_in"], EXAMPLE["tokens_out"],
@@ -1078,13 +1097,18 @@ with _tab_run:
                                   if st.session_state.get("_adjusted") else None)
                     _base_drivers = _load_data()[1]
                     _eff_drivers = _effective_drivers(_base_drivers, _overrides)
-                    _sys_prompt, _usr_prompt = build_prompt(
+                    # The same prompt as the command line's: the blocks are
+                    # worked from the drivers on screen, edited or not
+                    # (Step 10a)
+                    _sens = _sensitivity(_overrides)
+                    _prompt = make_prompt(
                         full_df, pnl_df, driver_detail, _eff_drivers,
                         last_actual, forecast_periods, flags,
+                        sensitivity=_sens,
                     )
                     # The one model call (src/model_call.py, Step 9a)
-                    _result = call_model(_live_client, system=_sys_prompt,
-                                         user=_usr_prompt)
+                    _result = call_model(_live_client, system=_prompt.system,
+                                         user=_prompt.user)
                     if not _result.ok:
                         # A failure code, a refusal, a reply cut off or one
                         # with no text: one plain line, and no model text
@@ -1093,7 +1117,8 @@ with _tab_run:
                         _inputs = run_input_files()
                         _checked = _figure_flags(
                             _result.text, full_df, pnl_df, driver_detail,
-                            _eff_drivers, flags, last_actual, forecast_periods)
+                            _eff_drivers, flags, last_actual, forecast_periods,
+                            sensitivity=_sens)
                         st.session_state["_commentary_text"] = _result.text
                         st.session_state["_commentary_cost"] = (
                             _result.input_tokens, _result.output_tokens,

@@ -13,9 +13,19 @@
 #   customer acquisition plan and the driver assumptions;
 # - every figure the forecast page shows for the run: the H1 and H2 tiles
 #   with their margins and half-on-half changes, the P&L table (in EUR
-#   thousands, with YTD, YTG, FY and % of revenue) and the operational inputs.
-# A forecast has no budget, last year or forecast comparator, so no figure
-# here is a variance: the direction words are read, and none can be judged.
+#   thousands, with YTD, YTG, FY and % of revenue) and the operational inputs;
+# - since Step 10a, every figure the prompt derives for the model: quarter
+#   totals, each quarter's share of the half, each OpEx line's share of Total
+#   OpEx, the margins, the average monthly revenue, the cost per head and the
+#   sensitivity block.
+# A forecast has no budget or last year to compare against. The sensitivity
+# block's changes are each against the forecast (variances, with the line's
+# polarity), and every step is given both ways, so a direction word always
+# agrees with one of them and none is judged against them.
+#
+# The worked example is checked against the figures of the prompt it was
+# written from, without Step 10a's (build(..., derived=False)): its text is a
+# record, and its pinned flags do not change.
 #
 # Each line's figures carry every name the app shows for that line, plus the
 # short forms the stored example uses ("EBIT" and "operating profit", "R&D",
@@ -39,6 +49,7 @@ from config import (
 )
 from src.checks import COUNT, MONEY, PERCENT, Figure, Flag, check_text
 from src.hashing import file_sha256
+from src.step2_forecast_engine import derive_figures
 
 CHECKS_FILE = Path(__file__).with_name("checks.py")
 
@@ -106,10 +117,11 @@ class _Builder:
         self.figures: list[Figure] = []
         self._seen: set[Figure] = set()
 
-    def add(self, line, value, unit, places=2, names=None):
+    def add(self, line, value, unit, places=2, names=None, against=None,
+            higher_is_better=None):
         for name in (names or LINE_NAMES[line]):
             for number in _values(value, unit, places):
-                figure = Figure(name, number, unit)
+                figure = Figure(name, number, unit, against, higher_is_better)
                 if figure not in self._seen:
                     self._seen.add(figure)
                     self.figures.append(figure)
@@ -122,8 +134,12 @@ def _actual_sum(full_df, items, periods):
 
 
 def build(full_df, pnl_df, driver_detail, drivers_df, flags, last_actual,
-          forecast_periods, headcount_df=None, customer_df=None) -> RunFigures:
-    """The figures and labels for one run, from what Python computed for it."""
+          forecast_periods, headcount_df=None, customer_df=None,
+          sensitivity=None, derived=True) -> RunFigures:
+    """The figures and labels for one run, from what Python computed for it.
+    sensitivity is the run's run_sensitivity() lines, as its prompt gives
+    them; derived=False leaves out Step 10a's derived figures, for the
+    worked example, whose text was written before the prompt gave them."""
     b = _Builder()
     rows = {row["line"]: row for _, row in pnl_df.iterrows()}
 
@@ -226,9 +242,57 @@ def build(full_df, pnl_df, driver_detail, drivers_df, flags, last_actual,
         for rate in headcount_df["attrition_rate"]:
             b.add("Personnel Cost", float(rate) * 100, PERCENT, 1)
 
+    # Step 10a: what the prompt derives, and the engine's sensitivity
+    if derived:
+        _add_derived(b, derive_figures(full_df, pnl_df, forecast_periods))
+    for line in sensitivity or ():
+        _add_sensitivity(b, line)
+
     labels = [DEFAULT_ENTITY, last_actual] + list(forecast_periods) + [
         str(flag) for flag in flags]
     return RunFigures(tuple(b.figures), tuple(dict.fromkeys(labels)))
+
+
+# The sensitivity's changes are against the forecast, and on every line it
+# gives (revenue, gross profit, EBIT) higher is better
+SENSITIVITY_AGAINST = "forecast"
+
+
+def _add_derived(b, d):
+    """The derived figures block (Step 10a), each under its line's names: an
+    OpEx line's share of Total OpEx under Total OpEx's names too, as the text
+    says it ("42.4% of total OpEx")."""
+    for line, totals in d.quarter_totals.items():
+        if line in LINE_NAMES:
+            for value in totals.values():
+                b.add(line, value, MONEY)
+    for line, shares in d.quarter_shares.items():
+        for value in shares.values():
+            b.add(line, value, PERCENT, 1)
+    for line, share in d.opex_shares.items():
+        b.add(line, share, PERCENT, 1)
+        b.add(line, share, PERCENT, 1, names=LINE_NAMES["Total OpEx"])
+    for value in d.gross_margins.values():
+        b.add("Gross Profit", value, PERCENT, 1)
+    for value in d.ebit_margins.values():
+        b.add("Operating Profit (EBIT)", value, PERCENT, 1)
+    if d.half_margins:
+        b.add("Gross Profit", d.half_margins["gross"], PERCENT, 1)
+        b.add("Operating Profit (EBIT)", d.half_margins["ebit"], PERCENT, 1)
+    if d.trailing_average is not None:
+        b.add("Revenue", d.trailing_average, MONEY)
+    b.add("Revenue", d.forecast_average, MONEY)
+
+
+def _add_sensitivity(b, s):
+    """One sensitivity line (Step 10a): the driver's rate and the rate it
+    moved to, under the driver's line, at the places the prompt can write a
+    rate with; and each line's change, a variance against the forecast."""
+    b.add(s.driver, float(s.rate) * 100, PERCENT, 4)
+    b.add(s.driver, float(s.base) * 100, PERCENT, 4)
+    for line, change in s.changes.items():
+        b.add(line, change, MONEY, against=SENSITIVITY_AGAINST,
+              higher_is_better=True)
 
 
 def check(text, run: RunFigures) -> list[Flag]:

@@ -70,6 +70,13 @@ OPERATIONAL_FILE = DATA_DIR / "operational_actuals.csv"
 HEADCOUNT_FILE   = DATA_DIR / "headcount_schedule.csv"
 CUSTOMER_FILE    = DATA_DIR / "customer_targets.csv"
 
+# The prompt's sensitivity block (Step 10a): the forecast engine reruns the
+# forecast with one driver moved and the rest held. The two steps are fixed:
+# revenue growth plus and minus 2 points, and COGS as a share of revenue plus
+# and minus 1 point.
+SENSITIVITY_GROWTH_STEP = 0.02
+SENSITIVITY_COGS_STEP   = 0.01
+
 # Validation thresholds for output sanity checks
 MAX_COGS_MARGIN  = 1.0          # COGS cannot exceed 100% of Revenue
 MAX_REVENUE      = 10_000_000   # flag if any single month exceeds this

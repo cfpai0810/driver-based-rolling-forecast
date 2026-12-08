@@ -592,7 +592,7 @@ def _live_check():
     return module
 
 
-def _git_says(branch="step9", head="1" * 40, changed=""):
+def _git_says(branch="step10", head="1" * 40, changed=""):
     answers = {("rev-parse", "--abbrev-ref", "HEAD"): branch,
                ("rev-parse", "HEAD"): head,
                ("status", "--porcelain", "--untracked-files=no"): changed}
@@ -603,9 +603,13 @@ def _never_built():
     pytest.fail("a client was built")
 
 
-LIVE_LINE_KEYS = {"app", "call", "model_asked", "model_served", "stop_reason", "effort",
-                  "input_tokens", "output_tokens", "code", "flags", "input_files",
-                  "text", "seconds"}
+# Step 10d: each line gives its numbers mode; the slots line (the second)
+# also the slotted text, the unknown slots and the digits outside a slot
+LIVE_LINE_KEYS = {"app", "call", "mode", "model_asked", "model_served", "stop_reason",
+                  "effort", "input_tokens", "output_tokens", "code", "flags",
+                  "input_files", "text", "seconds"}
+SLOTS_LINE_KEYS = LIVE_LINE_KEYS | {"slotted_text", "unknown_slots",
+                                    "digits_outside_slots"}
 # The key prefix, by its parts, so no file in the branch holds it whole
 KEY_PREFIX = "-".join(("sk", "ant"))
 
@@ -630,7 +634,7 @@ def _live_check_run(client, tmp_path, monkeypatch, ticks=None):
 
 class TestLiveCheckGates:
     @pytest.mark.parametrize("git, said", [
-        (dict(branch="main"), "not step9"),
+        (dict(branch="main"), "not step10"),
         (dict(head="2" * 40), "the head is"),
         (dict(changed=" M config.py"), "a tracked file has changed"),
     ], ids=["another branch", "another head", "a changed file"])
@@ -691,10 +695,13 @@ class TestLiveCheckLines:
         client = fakes.RecordingClient(fakes.reply([fakes.thinking_block(),
                                                     fakes.text_block(TEXT)]))
         lines, raw = _live_check_run(client, tmp_path, monkeypatch)
-        assert len(lines) == 1 == len(client.requests)
-        assert set(client.requests[0]) == REQUEST_KEYS
+        # Step 10d: two calls, figures then slots
+        assert len(lines) == 2 == len(client.requests)
+        assert all(set(request) == REQUEST_KEYS for request in client.requests)
         line = lines[0]
         assert set(line) == LIVE_LINE_KEYS
+        assert set(lines[1]) == SLOTS_LINE_KEYS
+        assert [l["mode"] for l in lines] == ["figures", "slots"]
         assert (line["app"], line["call"], line["model_asked"], line["model_served"],
                 line["stop_reason"], line["effort"], line["input_tokens"],
                 line["output_tokens"], line["code"]) == (
@@ -720,12 +727,15 @@ class TestLiveCheckLines:
     def test_a_failure_is_one_line_with_its_code(self, name, outcome, code, shown,
                                                  tmp_path, monkeypatch):
         lines, raw = _live_check_run(fakes.RecordingClient(outcome), tmp_path, monkeypatch)
-        assert len(lines) == 1
-        assert lines[0]["code"] == code and lines[0]["flags"] is None
-        assert lines[0]["input_files"] == INPUTS
-        # A failure shows no text: the line's text is null
-        assert lines[0]["text"] is None and "\"text\": null" in raw
-        assert isinstance(lines[0]["seconds"], float)
+        # Step 10d: a line for each numbers mode, each a failure
+        assert len(lines) == 2
+        for line in lines:
+            assert line["code"] == code and line["flags"] is None
+            assert line["input_files"] == INPUTS
+            # A failure shows no text: the line's text is null
+            assert line["text"] is None
+            assert isinstance(line["seconds"], float)
+        assert raw.count("\"text\": null") == 2
 
 
 class TestLiveCheck9g:
@@ -759,8 +769,9 @@ class TestLiveCheck9g:
     def test_seconds_to_one_decimal_place(self, tmp_path, monkeypatch):
         client = fakes.RecordingClient(fakes.reply([fakes.text_block(TEXT)]))
         lines, raw = _live_check_run(client, tmp_path, monkeypatch,
-                                     ticks=[100.0, 112.34])
-        assert lines[0]["seconds"] == 12.3 and '"seconds": 12.3' in raw
+                                     ticks=[100.0, 112.34, 200.0, 230.06])
+        assert [line["seconds"] for line in lines] == [12.3, 30.1]
+        assert '"seconds": 12.3' in raw and '"seconds": 30.1' in raw
 
     def test_no_line_holds_a_request_id(self, tmp_path, monkeypatch):
         reply = fakes.reply([fakes.text_block(TEXT)])

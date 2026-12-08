@@ -744,6 +744,53 @@ class Test10cCarriedItems:
 
 
 # =============================================================================
+# 10d: the live check, prepared
+# =============================================================================
+
+class Test10dTheLiveCheck:
+    def test_line16_two_calls_on_the_new_prompts(self, tmp_path, monkeypatch, sample):
+        client = fakes.RecordingClient(fakes.reply([fakes.text_block(SLOTTED)]))
+        lines, raw = _live_check_run(client, tmp_path, monkeypatch)
+        assert [line["mode"] for line in lines] == ["figures", "slots"]
+        for request, mode in zip(client.requests, ("figures", "slots")):
+            expected = _prompt(sample, mode)
+            assert request["system"] == expected.system
+            assert request["messages"][0]["content"] == expected.user
+        figures_line, slots_line = lines
+        # The figures call reads the reply as written: its braces are text
+        assert figures_line["text"] == SLOTTED and "slotted_text" not in figures_line
+        # The slots line: the filled text, the slotted text, the unknown
+        # slots and the digits typed outside a slot
+        assert slots_line["text"] == FILLED
+        assert slots_line["slotted_text"] == SLOTTED
+        assert slots_line["unknown_slots"] == []
+        assert slots_line["digits_outside_slots"] == 0
+        assert slots_line["flags"] == []
+
+    def test_line16_the_slots_line_counts_what_was_typed(self, tmp_path, monkeypatch):
+        client = fakes.RecordingClient(fakes.reply([fakes.text_block(TYPED.replace(
+            "{share_q4.ebit}", "{share_q5.ebit}"))]))
+        lines, _ = _live_check_run(client, tmp_path, monkeypatch)
+        slots_line = lines[1]
+        assert slots_line["unknown_slots"] == ["share_q5.ebit"]
+        assert slots_line["digits_outside_slots"] == 5
+        assert [f["kind"] for f in slots_line["flags"]] == ["slot", "numeric"]
+
+    @pytest.mark.parametrize("name, outcome, code, shown", OUTCOMES[2:], ids=IDS[2:])
+    def test_line16_a_failure_in_slots(self, name, outcome, code, shown, tmp_path,
+                                       monkeypatch):
+        lines, _ = _live_check_run(fakes.RecordingClient(outcome), tmp_path, monkeypatch)
+        slots_line = lines[1]
+        assert slots_line["code"] == code and slots_line["text"] is None
+        assert (slots_line["slotted_text"], slots_line["unknown_slots"],
+                slots_line["digits_outside_slots"]) == (None, None, None)
+
+    def test_line16_the_branch_is_step10(self):
+        from tests.test_step9 import _live_check
+        assert _live_check().BRANCH == "step10"
+
+
+# =============================================================================
 # Everything
 # =============================================================================
 

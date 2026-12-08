@@ -1,6 +1,6 @@
 {
   "written_by": "tests/conftest.py, after a full, passing run of the whole suite",
-  "total": 541,
+  "total": 634,
   "by_file": {
     "tests/test_checks.py": 221,
     "tests/test_counts.py": 15,
@@ -8,9 +8,18 @@
     "tests/test_hashing.py": 3,
     "tests/test_pipeline.py": 169,
     "tests/test_signoff.py": 9,
+    "tests/test_step10.py": 93,
     "tests/test_step9.py": 110
   },
   "by_class": {
+    "Test10aTheBlocks": 6,
+    "Test10aTheFigureList": 6,
+    "Test10aTheRule": 4,
+    "Test10bFilling": 19,
+    "Test10bOnBothPaths": 32,
+    "Test10bTheSlotsPrompt": 7,
+    "Test10cCarriedItems": 4,
+    "Test10dTheLiveCheck": 13,
     "Test9aTheModel": 32,
     "Test9bTheCheck": 8,
     "Test9cHashes": 7,
@@ -31,6 +40,7 @@
     "TestDirectionCheck": 20,
     "TestDriverControlsMapping": 12,
     "TestDriverOverrides": 6,
+    "TestEverything": 2,
     "TestFaTheSign": 32,
     "TestFbStrictNames": 13,
     "TestFileSha256": 3,

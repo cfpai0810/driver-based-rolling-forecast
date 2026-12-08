@@ -163,14 +163,13 @@ def check_requires_review(flags, stop_reason=None, text="",
     are identical: data flags, or a commentary shorter than
     LOW_WORD_FLOOR words (is_short). A reply cut off at the token limit
     never reaches here: the model call ends it as reply_cut_off and no
-    commentary is shown; the max_tokens branch is kept as it was.
+    commentary is shown, so the stop reason is no reason here (Step 10c).
+    stop_reason is kept for the callers and read no more.
     """
     if len(flags) > 0:
         return True
     if not has_commentary:
         return False
-    if stop_reason == "max_tokens":
-        return True
     if is_short(text):
         return True
     return False

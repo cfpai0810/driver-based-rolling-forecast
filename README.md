@@ -85,6 +85,9 @@ Its limits, each in one sentence:
   offset by 6 departures" is flagged.
 - A forecast has no budget, last year or forecast to compare against, so the
   check reads direction words but cannot judge them here.
+- A figure that falls exactly on a half is also accepted as the prompt rounds
+  it, so at that half a written value with more places than the prompt shows
+  can pass.
 
 On the worked example the check also flags "10%", "EUR 280,000" and "EUR
 163,000". The model computed these itself, and they are wrong: 10% growth

@@ -694,6 +694,56 @@ class Test10bOnBothPaths:
 
 
 # =============================================================================
+# 10c: Step 9's carried items
+# =============================================================================
+
+HALF = ("A figure that falls exactly on a half is also accepted as the prompt rounds it, "
+        "so at that half a written value with more places than the prompt shows can pass.")
+
+
+class Test10cCarriedItems:
+    def test_line12_the_exact_half_sentence(self):
+        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        assert readme.count(HALF) == 1
+        from streamlit.testing.v1 import AppTest
+        at = AppTest.from_file(str(ROOT / "streamlit_app" / "views" / "how_its_built.py"),
+                               default_timeout=180).run()
+        assert not at.exception
+        assert [m.value for m in at.markdown].count("- " + HALF) == 1
+
+    def test_line14_no_truncated_review_reason(self):
+        from src.step4_output_writer import check_requires_review
+        for path in ("src/step4_output_writer.py", "streamlit_app/views/forecast.py",
+                     "main.py", "streamlit_app/lib/audit.py"):
+            source = (ROOT / path).read_text(encoding="utf-8")
+            assert "truncated" not in source.lower(), path
+            assert "Consider raising MAX_TOKENS" not in source
+            assert '== "max_tokens"' not in source
+        assert not check_requires_review([], "max_tokens", "word " * 200, True)
+
+    def test_line14_a_cut_off_reply_still_ends_with_reply_cut_off(self, cli, capsys):
+        from streamlit_app.lib.errors import model_failure_message
+        outcome = fakes.reply([fakes.thinking_block()], stop_reason="max_tokens")
+        code, stdout, lines, _, _ = cli(outcome, capsys)
+        assert code == 1 and lines == []
+        assert stdout.rstrip().endswith(model_failure_message("reply_cut_off"))
+        at, _ = _live(outcome)
+        assert [e.value for e in at.tabs[1].error] == [model_failure_message("reply_cut_off")]
+
+    def test_line15_the_readmes_rates_are_configs(self):
+        import config
+        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        rates = config.MODEL_RATES_USD_PER_MTOK
+        rin, rout = rates[config.MODEL]
+        assert ("`{}` at USD {:g} per million input tokens and USD {:g} per million "
+                "output tokens".format(config.MODEL, rin, rout)) in readme
+        from streamlit_app.lib.example_run import EXAMPLE
+        ein, eout = rates[EXAMPLE["model"]]
+        assert ("was written by `{}` and is costed at that model's rates, USD {:g} and "
+                "USD {:g}".format(EXAMPLE["model"], ein, eout)) in readme
+
+
+# =============================================================================
 # Everything
 # =============================================================================
 

@@ -153,7 +153,10 @@ for _limit in (
         'Offset words need a favourable and an adverse movement, so "9 '
         'planned hires offset by 6 departures" is flagged.',
         "A forecast has no budget, last year or forecast to compare against, "
-        "so direction words are read but cannot be judged here."):
+        "so direction words are read but cannot be judged here.",
+        "A figure that falls exactly on a half is also accepted as the prompt "
+        "rounds it, so at that half a written value with more places than the "
+        "prompt shows can pass."):
     st.markdown("- " + _limit)
 
 st.markdown("**The input hashes.**")

@@ -665,8 +665,6 @@ def _review_reasons(flags, stop_reason, text, has_commentary):
     reasons = []
     if flags:
         reasons.append("{} data flag(s) raised".format(len(flags)))
-    if stop_reason == "max_tokens":
-        reasons.append("commentary was truncated")
     if has_commentary and is_short(text):
         reasons.append("unusually short commentary ({} words, under {})".format(
             word_count(text), LOW_WORD_FLOOR))

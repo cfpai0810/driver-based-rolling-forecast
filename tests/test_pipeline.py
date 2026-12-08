@@ -932,10 +932,12 @@ class TestSharedOutputBuilders:
             ["some flag"], stop_reason="end_turn", text=self.LONG_TEXT,
             has_commentary=True)
 
-    def test_check_requires_review_truncated(self):
-        """max_tokens stop reason triggers review."""
+    def test_check_requires_review_has_no_truncated_reason(self):
+        """Step 10c: a reply cut off at max_tokens never reaches the review
+        rule (the model call ends it as reply_cut_off and nothing is shown),
+        so the rule no longer reads the stop reason."""
         from src.step4_output_writer import check_requires_review
-        assert check_requires_review(
+        assert not check_requires_review(
             [], stop_reason="max_tokens", text=self.LONG_TEXT, has_commentary=True)
 
     def test_check_requires_review_short_output(self):

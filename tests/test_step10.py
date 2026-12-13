@@ -224,11 +224,15 @@ class Test10aTheBlocks:
         assert d.quarter_totals["Operating Profit (EBIT)"]["Q4"] == pytest.approx(386172.06)
         assert d.trailing_average == 1206250.0
 
-    def test_line3_the_page_path_with_edited_drivers(self, sample):
+    def test_line3_the_page_path_with_edited_drivers(self, sample, monkeypatch):
         """Re-forecast with revenue growth at 15% and COGS at 40%: the prompt
-        the page sends gives the blocks worked from those drivers."""
+        the page sends gives the blocks worked from those drivers. In figures
+        mode, set since slots became the default (Step 10e); the slots page
+        path with edited drivers is line 8's test."""
+        import config
         from src.slots import render
         from src.step3_ai_engine import _derived_lines, _sensitivity_lines
+        monkeypatch.setattr(config, "NUMBERS_MODE", "figures")
         client = fakes.RecordingClient(fakes.reply([fakes.text_block(TEXT)]))
         at = _app()
         at.run()
@@ -392,11 +396,12 @@ def _numbers(text):
 class Test10bTheSlotsPrompt:
     """Line 8: the mode switch, and the closed list of keys."""
 
-    def test_line8_figures_is_the_default(self):
+    def test_line8_slots_is_the_default(self):
+        """Step 10e: slots became the default (the verdict of 13 December)."""
         import config
         from src import slots
-        assert config.NUMBERS_MODE == "figures"
-        assert slots.numbers_mode() == "figures"
+        assert config.NUMBERS_MODE == "slots"
+        assert slots.numbers_mode() == "slots"
         assert slots.MODES == ("figures", "slots")
 
     def test_line8_an_unknown_mode_stops(self, monkeypatch):

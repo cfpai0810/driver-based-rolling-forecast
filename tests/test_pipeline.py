@@ -1646,8 +1646,12 @@ class TestStep3Fixes:
                      "cac_driven", "growth_pct"):
             assert code not in text
 
-    def test_fix_notes_after_override(self):
+    def test_fix_notes_after_override(self, monkeypatch):
+        import config
         import src.step4_output_writer as writer
+        # Figures mode, set: the notes give the values written out (slots is
+        # the default since Step 10e)
+        monkeypatch.setattr(config, "NUMBERS_MODE", "figures")
         real_build = writer.build_pdf_bytes
         built = {}
 

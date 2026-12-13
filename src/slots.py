@@ -1,7 +1,8 @@
 # =============================================================================
 # src/slots.py: the numbers in the prompt, written out or as slots (Step 10b)
 # =============================================================================
-# The slot pilot. config.NUMBERS_MODE is "figures" (the default) or "slots".
+# The slot pilot. config.NUMBERS_MODE is "slots" (the default since Step 10e)
+# or "figures".
 #
 # The prompt (src/step3_ai_engine.py) is built once, as lines whose numbers
 # are each a Num: a key, short and regular ("revenue.h2"), and the number as
@@ -55,7 +56,7 @@ SLOT = re.compile(r"\{([^{}\n]+)\}")
 def numbers_mode() -> str:
     """config.NUMBERS_MODE, read at the call, so both call paths honour it."""
     import config
-    mode = getattr(config, "NUMBERS_MODE", "figures")
+    mode = getattr(config, "NUMBERS_MODE", "slots")
     if mode not in MODES:
         raise ValueError("config.NUMBERS_MODE must be 'figures' or 'slots', "
                          "not {!r}.".format(mode))
@@ -236,11 +237,14 @@ _MONTH_NAMES = ("January|February|March|April|May|June|July|August|September|"
                 "Sep|Oct|Nov|Dec")
 _DAY = r"(?:[1-9]|[12]\d|3[01])"
 # A date or a period name: a month (2026-07), a year, a quarter or a half
-# (Q3, H2), a financial year (FY2026), a day beside a month name
+# (Q3, H2), a trailing 12 months ("12 month", "12 months", "12-month"; the
+# number 12 only, Step 10e), a financial year (FY2026), a day beside a month
+# name
 _DATES = re.compile(
     r"(?<![\w.])(?:19|20)\d{2}-\d{2}(?:-\d{2})?(?![\w.])"
     r"|(?<![\w.])(?:19|20)\d{2}(?![\w.])"
     r"|(?<![\w])[QH][1-4](?![\w])"
+    r"|(?<![\w.,])12(?:\s+|-)[Mm]onths?(?![A-Za-z])"
     r"|(?<![\w])FY\s?(?:19|20)?\d{2}(?![\w])"
     rf"|(?<![\w]){_DAY}\s+(?:{_MONTH_NAMES})(?![A-Za-z])"
     rf"|(?<![A-Za-z])(?:{_MONTH_NAMES})\.?\s+{_DAY}(?![\w])")

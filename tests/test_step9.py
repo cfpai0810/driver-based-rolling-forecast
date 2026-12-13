@@ -234,9 +234,13 @@ class Test9aTheModel:
         assert [m["role"] for m in request["messages"]] == ["user"]
 
     @pytest.mark.parametrize("name, outcome, code, shown", OUTCOMES, ids=IDS)
-    def test_line5_every_outcome_on_the_command_line(self, cli, capsys, name, outcome,
-                                                     code, shown):
+    def test_line5_every_outcome_on_the_command_line(self, cli, capsys, monkeypatch, name,
+                                                     outcome, code, shown):
+        import config
         from streamlit_app.lib.errors import model_failure_message
+        # Figures mode, set: the check reads the reply as written (slots is
+        # the default since Step 10e, and test_step10 covers its outcomes)
+        monkeypatch.setattr(config, "NUMBERS_MODE", "figures")
         exit_code, stdout, lines, _, read = cli(outcome, capsys)
         if code is None:
             assert exit_code == 0
@@ -255,10 +259,14 @@ class Test9aTheModel:
             assert lines == [] and read == []
 
     @pytest.mark.parametrize("name, outcome, code, shown", OUTCOMES, ids=IDS)
-    def test_line5_every_outcome_on_the_page(self, name, outcome, code, shown):
+    def test_line5_every_outcome_on_the_page(self, monkeypatch, name, outcome, code, shown):
+        import config
         import src.figures
         from streamlit_app.lib.errors import model_failure_message
         from streamlit_app.lib.example_run import EXAMPLE
+        # Figures mode, set: the check reads the reply as written (slots is
+        # the default since Step 10e, and test_step10 covers its outcomes)
+        monkeypatch.setattr(config, "NUMBERS_MODE", "figures")
         read = []
         real_check = src.figures.check
 
@@ -900,12 +908,13 @@ class Test9gWords:
 # 9h.1: claims from the measured run, never typed by hand
 # =============================================================================
 
-# The owner's live check, as the verdict's section 2 table gives it
-LIVE_CHECK = {"date": "7 December 2026", "model": "claude-sonnet-5-5",
-              "input_tokens": 2475, "output_tokens": 3837, "seconds": 30.0}
-LIVE_SENTENCE = ("On the sample, a run on 7 December 2026 used 2,475 input and "
-                 "3,837 output tokens (thinking included), about 4.3 US cents at "
-                 "claude-sonnet-5-5's rates, and the model took 30.0 seconds.")
+# The owner's live check, as the verdict's section 2 table gives it: since
+# Step 10e, the Step 10 check of 13 December 2026, the slots call
+LIVE_CHECK = {"date": "13 December 2026", "model": "claude-sonnet-5-5",
+              "input_tokens": 5260, "output_tokens": 1279, "seconds": 10.4}
+LIVE_SENTENCE = ("On the sample, a run on 13 December 2026 used 5,260 input and "
+                 "1,279 output tokens (thinking included), about 2.3 US cents at "
+                 "claude-sonnet-5-5's rates, and the model took 10.4 seconds.")
 # A cost or time figure: US cents, a sub-unit amount of money, or seconds
 COST_OR_TIME = re.compile(r"US cents|\d\s*cents?\b|(?:EUR|USD|US\$|\$|\u20ac)\s?0\.\d|"
                           r"\d+(?:\.\d+)?\s*seconds?\b", re.IGNORECASE)
@@ -979,7 +988,7 @@ class Test9hClaimsFromTheMeasuredRun:
     def test_the_sentence_is_rebuilt_from_live_check_and_the_rates(self):
         import config
         from streamlit_app.lib.cost import live_check_cents, live_check_sentence
-        assert str(live_check_cents(config.LIVE_CHECK)) == "4.3"
+        assert str(live_check_cents(config.LIVE_CHECK)) == "2.3"
         assert live_check_sentence(config.LIVE_CHECK) == _rebuilt(config.LIVE_CHECK)
         assert _rebuilt(config.LIVE_CHECK) == LIVE_SENTENCE
 

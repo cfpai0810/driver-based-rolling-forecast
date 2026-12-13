@@ -144,6 +144,19 @@ st.write(
     "flags for the reviewer and never blocks: the text is never changed. The "
     "flags show in the Figures and words to check box, after the text on the "
     "command line, in the PDF, in the audit record and in the sign-off.")
+st.markdown("**The numbers as slots.**")
+st.write(
+    "By default the prompt gives each number as a key with its value, and "
+    "the model writes each number as its key in braces, such as "
+    "`{revenue.h2}`; Python then fills in the value, exactly as the prompt "
+    "writes it. The figure check skips a filled value where it stands apart, "
+    "since it is right by construction, but still reads its direction words "
+    "and any number the model typed outside a slot. A key that names no "
+    "figure is shown as \"[unknown figure: KEY]\" and is never filled. "
+    "Figures mode, in which the prompt writes each number out and the model "
+    "types it, remains as a setting (`NUMBERS_MODE` in `config.py`). On the "
+    "live check of 13 December 2026, slots gave 0 flags against 2 in figures "
+    "mode, for 5,260 input tokens against 3,373.")
 st.markdown("Its limits:")
 for _limit in (
         "Numbers spelt out in words are not read.",
@@ -152,8 +165,13 @@ for _limit in (
         'revenue" are flagged because they bind to revenue.',
         'Offset words need a favourable and an adverse movement, so "9 '
         'planned hires offset by 6 departures" is flagged.',
-        "A forecast has no budget, last year or forecast to compare against, "
-        "so direction words are read but cannot be judged here.",
+        "Profit and loss words are judged, against the sign of the figure "
+        "they name, but words such as rose, fell, favourable and adverse "
+        "cannot be judged here, as a forecast has no budget or last year to "
+        "compare against.",
+        'A direction word about a what-if is read against the forecast line '
+        'it names, not against the what-if\'s change, so "EBIT would rise by '
+        'EUR -88,244" is not flagged, in either mode.',
         "A figure that falls exactly on a half is also accepted as the prompt "
         "rounds it, so at that half a written value with more places than the "
         "prompt shows can pass."):

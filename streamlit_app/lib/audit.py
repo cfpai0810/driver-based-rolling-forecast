@@ -4,7 +4,8 @@
 # Follows the same pattern as Projects 3 and 4: session state, no disk writes,
 # cleared when the browser tab closes. The build_audit_record function is pure
 # (no Streamlit dependency) so it can be tested headless. A commentary run's
-# row gains its sign-off when a reviewer signs that run (add_signoff).
+# row gains its sign-off when a reviewer signs that run (add_signoff), and
+# the reviewer's note when one is added (keep_note, Step 11).
 # =============================================================================
 
 from datetime import datetime, timezone
@@ -114,9 +115,27 @@ def get_runs():
 def add_signoff(run_timestamp, signoff_record):
     """Add a sign-off to the commentary run it was made for, found by the
     run's timestamp. signoff_record is SignOff.record(...) from
-    src/signoff.py: who, when, and what was outstanding at sign-off."""
+    src/signoff.py: who, when, and what was outstanding at sign-off; since
+    Step 11, with the note that stands (reviewer_note) and its SHA-256. The
+    row keeps the notes replaced before it (notes_replaced)."""
     for run in get_runs():
         if run["timestamp"] == run_timestamp:
             run.update(signoff_record)
+            run.setdefault("notes_replaced", [])
+            return run
+    return None
+
+
+def keep_note(run_timestamp, note_record, replaced_record=None):
+    """Put the reviewer's note on the commentary run it was written for,
+    found by the run's timestamp (Step 11). note_record is Note.record()
+    from src/review_note.py, kept as reviewer_note; replaced_record, when
+    given, is the note it replaced, kept in notes_replaced."""
+    for run in get_runs():
+        if run["timestamp"] == run_timestamp:
+            kept = run.setdefault("notes_replaced", [])
+            if replaced_record is not None:
+                kept.append(replaced_record)
+            run["reviewer_note"] = note_record
             return run
     return None

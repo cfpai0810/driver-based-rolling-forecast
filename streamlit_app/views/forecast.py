@@ -24,6 +24,13 @@
 # Re-forecast. The PDF button sits inside the Sign-off section, in Project
 # 4's order; before there is commentary to sign there is no section, and the
 # DRAFT PDF sits in the downloads row beside the CSV.
+#
+# The reviewer's note (Step 11; the rule lives in src/review_note.py): under
+# the live commentary and its box, a Reviewer's note section takes the
+# reviewer's context, under the name in the Sign-off section. The note
+# belongs to the result it was written for, as a sign-off does, and is part
+# of what is signed: in the PDF and in that run's session audit row. It
+# never clears a flag, and it is read only once the result is signed.
 # =============================================================================
 
 import hashlib
@@ -55,9 +62,10 @@ from streamlit_app.lib.commentary import (
 )
 from streamlit_app.lib.cost import format_cost
 from streamlit_app.lib.errors import friendly_message, model_failure_message
-from streamlit_app.lib.audit import record_run, get_runs, add_signoff
+from streamlit_app.lib.audit import record_run, get_runs, add_signoff, keep_note
 from streamlit_app.lib.example_run import EXAMPLE
 from streamlit_app.lib.figure_box import figure_box_html
+from streamlit_app.lib.note_box import note_html
 from src import figures, lineage, slots
 from src.model_call import call_model
 from src.step3_ai_engine import make_prompt
@@ -69,6 +77,9 @@ from src.step4_output_writer import (
 from src.signoff import (
     FINAL, SCOPE_NOTE, STALE_CAPTION, WORD_HELP, WORD_LABEL, SignOff,
     pdf_status_line, sign_off,
+)
+from src.review_note import (
+    NOTE_HEADING, NOTE_LIMIT, NOTE_MEANS, NOTE_SIGNED_REFUSAL, add_note,
 )
 
 from src.step1_data_loader import (
@@ -684,6 +695,13 @@ _REVIEWER_KEY = "_signoff_reviewer"
 _NAME_KEY = "_signoff_name"
 _SIGN_KEY = "_signoff_sign"
 _REFUSAL_KEY = "_signoff_refusal"
+# The reviewer's note that stands (a Note) and the result it was written for;
+# the note box; the last refusal (Step 11)
+_NOTE_KEY = "_note"
+_NOTE_FOR_KEY = "_note_for"
+_NOTE_TEXT_KEY = "_note_text"
+_NOTE_TEXT_FOR_KEY = "_note_text_for"
+_NOTE_REFUSAL_KEY = "_note_refusal"
 
 _SIGNING_MEANS = (
     "Signing says you have read the result against the figures above. The "
@@ -751,8 +769,91 @@ def _standing_signoff(result):
     return signed
 
 
+def _standing_note(result):
+    """The note that stands for the result on screen, or None. A note
+    written for another result (a Re-forecast that changed the figures, or a
+    new Write commentary) stays on its own run's audit row: the new result is
+    a new DRAFT with no note. The note box is cleared whenever the result it
+    was written for changes. Run before the note box is drawn."""
+    note = st.session_state.get(_NOTE_KEY)
+    if note is not None and st.session_state.get(_NOTE_FOR_KEY) != result:
+        del st.session_state[_NOTE_KEY]
+        del st.session_state[_NOTE_FOR_KEY]
+        note = None
+    if st.session_state.get(_NOTE_TEXT_FOR_KEY) != result:
+        st.session_state[_NOTE_TEXT_KEY] = ""
+        st.session_state[_NOTE_TEXT_FOR_KEY] = result
+    return note
+
+
+def _note_for(result):
+    """The note that stands for this result, or None, read only: for the
+    PDF and the sign-off, after the note box is drawn."""
+    if st.session_state.get(_NOTE_FOR_KEY) != result:
+        return None
+    return st.session_state.get(_NOTE_KEY)
+
+
+def _live_result(pnl_df, flags):
+    """The result on screen, as the Sign-off section knows it (its
+    fingerprint), from the drivers it was forecast with."""
+    overrides = (st.session_state.get("_adj_overrides")
+                 if st.session_state.get("_adjusted") else None)
+    return _result_fingerprint(
+        pnl_df, _effective_drivers(_load_data()[1], overrides), flags)
+
+
 def _keep_name():
     st.session_state[_NAME_KEY] = st.session_state.get(_REVIEWER_KEY, "")
+
+
+def _signed_for(result):
+    return (_SIGNED_KEY in st.session_state
+            and st.session_state.get(_SIGNED_FOR_KEY) == result)
+
+
+def _add_note(result, run):
+    """The Add note button (on_click). The rule in src/review_note.py decides;
+    the page keeps the note and the result it was written for, and puts it
+    on that run's session audit row. A note added again replaces the one
+    before, which the row keeps in notes_replaced. The flags, the box and
+    what signing acknowledges do not change."""
+    note, refusal = add_note(
+        st.session_state.get(_REVIEWER_KEY), st.session_state.get(_NOTE_TEXT_KEY),
+        already_signed=_signed_for(result))
+    if refusal:
+        st.session_state[_NOTE_REFUSAL_KEY] = refusal
+        return
+    replaced = (st.session_state.get(_NOTE_KEY)
+                if st.session_state.get(_NOTE_FOR_KEY) == result else None)
+    st.session_state[_NOTE_KEY] = note
+    st.session_state[_NOTE_FOR_KEY] = result
+    keep_note(run, note.record(), None if replaced is None else replaced.record())
+
+
+def _render_note(result):
+    """The Reviewer's note section for the live commentary (Step 11), under
+    the commentary and its box: what a note is, the note that stands, then
+    the box to write one and Add note. The name is the Sign-off section's.
+    After sign-off the note is read only."""
+    note = _standing_note(result)
+    signed = _signed_for(result)
+    refusal = st.session_state.pop(_NOTE_REFUSAL_KEY, None)
+    st.markdown("#### " + NOTE_HEADING)
+    st.markdown(NOTE_MEANS)
+    if note is not None:
+        st.markdown(note_html(note), unsafe_allow_html=True)
+    if not signed:
+        st.text_area("Note", key=_NOTE_TEXT_KEY, max_chars=NOTE_LIMIT,
+                     help="Added under the reviewer name in the Sign-off section "
+                          "below. Adding a note again replaces it.")
+    st.button("Add note", key="_note_button", on_click=_add_note,
+              args=(result, st.session_state.get("_commentary_run")),
+              disabled=signed)
+    if signed:
+        st.caption(NOTE_SIGNED_REFUSAL)
+    if refusal:
+        st.warning(refusal)
 
 
 def _sign_off(result, run, outstanding):
@@ -771,12 +872,16 @@ def _sign_off(result, run, outstanding):
     st.session_state[_SIGNED_KEY] = signed
     st.session_state[_SIGNED_FOR_KEY] = result
     # Step 9: the record links up: every flag acknowledged, the run's input
-    # files, and the SHA-256 of the exact commentary signed
+    # files, and the SHA-256 of the exact commentary signed; Step 11: and the
+    # note that stands, or none
+    note = _note_for(result)
     record = signed.record(outstanding)
     record.update(lineage.signoff_links(
         flags=figures.flag_records(st.session_state.get("_commentary_flags", [])),
         input_files_used=st.session_state.get("_commentary_inputs", {}),
-        signed_text=st.session_state.get("_commentary_text", "")))
+        signed_text=st.session_state.get("_commentary_text", ""),
+        note_text=None if note is None else note.text))
+    record["reviewer_note"] = None if note is None else note.record()
     add_signoff(run, record)
 
 
@@ -1096,6 +1201,8 @@ with _tab_run:
         _tok_in, _tok_out = st.session_state["_commentary_cost"]
         st.caption(format_cost(_tok_in, _tok_out,
                                model=st.session_state.get("_commentary_model")))
+        # Step 11: the reviewer's note on this commentary
+        _render_note(_live_result(pnl_df, flags))
     elif _live_client is not None:
         if st.button("Write commentary", type="primary"):
             with st.spinner("Generating commentary..."):
@@ -1208,6 +1315,7 @@ with _tab_run:
     # PDF prints its status line, DRAFT or FINAL
     _result = _result_fingerprint(pnl_df, _dl_drivers, flags)
     _signed = _standing_signoff(_result)
+    _note = _note_for(_result)
 
     try:
         _pdf_bytes = build_pdf_bytes(
@@ -1220,6 +1328,7 @@ with _tab_run:
             model=st.session_state.get("_commentary_model"),
             figure_flags=st.session_state.get("_commentary_flags"),
             input_files=st.session_state.get("_commentary_inputs"),
+            note=_note,
         )
     except Exception as exc:
         # A PDF that cannot be built must not take the CSV download with it

@@ -47,6 +47,8 @@ from config import (
 from streamlit_app.lib.driver_menu import METHOD_LABEL
 from src import figures, lineage
 from src.hashing import file_sha256
+from src.review_note import NOTE_HEADING
+from src.signoff import pdf_name
 
 REVENUE_ITEMS_LOCAL = REVENUE_ITEMS
 COGS_ITEMS_LOCAL    = COGS_ITEMS
@@ -89,6 +91,8 @@ S_TBL_SM_NUM = ParagraphStyle("TblSmNum", fontName="Helvetica",      fontSize=7,
 # The web PDF's sign-off status line, under the cover (src/signoff.py)
 S_STATUS  = ParagraphStyle("Status", fontName="Helvetica-Bold", fontSize=10,
                 textColor=DARK_BLUE, leading=14, alignment=TA_CENTER)
+S_NOTE_LINE = ParagraphStyle("NoteLine", fontName="Helvetica", fontSize=8,
+                textColor=MUTED, leading=13)
 
 NO_VALUE = "n/a"   # shown in a table cell that has no figure
 
@@ -1132,7 +1136,7 @@ def build_pdf_bytes(full_df, pnl_df, drivers_df, flags,
                     last_actual, forecast_periods,
                     commentary=None, tok_in=0, tok_out=0,
                     headcount_df=None, customer_df=None, status_line=None,
-                    *, model=None, figure_flags=None, input_files=None):
+                    *, model=None, figure_flags=None, input_files=None, note=None):
     """Build the forecast PDF and return its bytes.
 
     Shared builder used by both the CLI (write_pdf) and the web app.
@@ -1149,6 +1153,10 @@ def build_pdf_bytes(full_df, pnl_df, drivers_df, flags,
     the figure check's flags (figure_flags) print in a short section after
     the key risks, and the input files print with the first 12 characters of
     each SHA-256 (input_files; None hashes the five input files in config.py).
+
+    Step 11: note, when given, is the reviewer's note on the web app's live
+    commentary (src/review_note.py's Note), printed after the key risks, in
+    the DRAFT and the FINAL PDF alike.
     """
     import io
 
@@ -1285,6 +1293,17 @@ def build_pdf_bytes(full_df, pnl_df, drivers_df, flags,
                 story.append(Spacer(1, 0.15 * cm))
         else:
             story.append(Paragraph("No specific risks flagged.", S_META))
+        story.append(Spacer(1, 0.35 * cm))
+
+    # 8a. The reviewer's note (the web app's live commentary only, Step 11):
+    # the reviewer's words, in the standard fonts' characters and escaped
+    if has_commentary and note is not None:
+        story.append(_section_header(NOTE_HEADING.upper()))
+        story.append(Spacer(1, 0.2 * cm))
+        story.append(Paragraph(
+            pdf_text(pdf_name(note.text)).replace("\n", "<br/>"), S_BODY))
+        story.append(Spacer(1, 0.1 * cm))
+        story.append(Paragraph(pdf_text(pdf_name(note.line)), S_NOTE_LINE))
         story.append(Spacer(1, 0.35 * cm))
 
     # 8b. The figure check on the commentary (Step 9b)

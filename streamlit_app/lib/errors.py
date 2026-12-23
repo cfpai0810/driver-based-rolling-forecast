@@ -33,6 +33,9 @@ MODEL_FAILURE_MESSAGES = {
                      "Try again.",
     "reply_cut_off": "The model's reply was cut off before it finished, so nothing it "
                      "wrote is shown. Try again.",
+    # Step 11: a slots-mode redraft that names a figure that does not exist
+    "unknown_slot": "The redraft named a figure that does not exist, so it is not "
+                    "offered and the current text stands.",
 }
 KEY_LOOKS_COMPLETE = "Key looks complete. It is checked when you first run the model."
 

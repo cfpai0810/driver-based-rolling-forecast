@@ -126,6 +126,17 @@ def add_signoff(run_timestamp, signoff_record):
     return None
 
 
+def keep_drafts(run_timestamp, drafts):
+    """Put the drafts of a commentary on the run they belong to, found by
+    the run's timestamp (Step 11): every draft, the first included, in
+    order, as lib/redraft.py's records keep them."""
+    for run in get_runs():
+        if run["timestamp"] == run_timestamp:
+            run["drafts"] = drafts
+            return run
+    return None
+
+
 def keep_note(run_timestamp, note_record, replaced_record=None):
     """Put the reviewer's note on the commentary run it was written for,
     found by the run's timestamp (Step 11). note_record is Note.record()

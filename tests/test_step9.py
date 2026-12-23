@@ -600,7 +600,7 @@ def _live_check():
     return module
 
 
-def _git_says(branch="step10", head="1" * 40, changed=""):
+def _git_says(branch="step11", head="1" * 40, changed=""):
     answers = {("rev-parse", "--abbrev-ref", "HEAD"): branch,
                ("rev-parse", "HEAD"): head,
                ("status", "--porcelain", "--untracked-files=no"): changed}
@@ -642,7 +642,7 @@ def _live_check_run(client, tmp_path, monkeypatch, ticks=None):
 
 class TestLiveCheckGates:
     @pytest.mark.parametrize("git, said", [
-        (dict(branch="main"), "not step10"),
+        (dict(branch="main"), "not step11"),
         (dict(head="2" * 40), "the head is"),
         (dict(changed=" M config.py"), "a tracked file has changed"),
     ], ids=["another branch", "another head", "a changed file"])
@@ -703,13 +703,16 @@ class TestLiveCheckLines:
         client = fakes.RecordingClient(fakes.reply([fakes.thinking_block(),
                                                     fakes.text_block(TEXT)]))
         lines, raw = _live_check_run(client, tmp_path, monkeypatch)
-        # Step 10d: two calls, figures then slots
-        assert len(lines) == 2 == len(client.requests)
+        # Step 10d: two calls, figures then slots; then Step 11's redraft
+        # of the slots commentary
+        assert len(lines) == 3 == len(client.requests)
         assert all(set(request) == REQUEST_KEYS for request in client.requests)
         line = lines[0]
         assert set(line) == LIVE_LINE_KEYS
         assert set(lines[1]) == SLOTS_LINE_KEYS
-        assert [l["mode"] for l in lines] == ["figures", "slots"]
+        assert [l["mode"] for l in lines] == ["figures", "slots", "slots"]
+        assert [l["call"] for l in lines] == ["commentary", "commentary",
+                                              "redraft (slots)"]
         assert (line["app"], line["call"], line["model_asked"], line["model_served"],
                 line["stop_reason"], line["effort"], line["input_tokens"],
                 line["output_tokens"], line["code"]) == (
@@ -778,7 +781,8 @@ class TestLiveCheck9g:
         client = fakes.RecordingClient(fakes.reply([fakes.text_block(TEXT)]))
         lines, raw = _live_check_run(client, tmp_path, monkeypatch,
                                      ticks=[100.0, 112.34, 200.0, 230.06])
-        assert [line["seconds"] for line in lines] == [12.3, 30.1]
+        # The two commentary calls; Step 11's redraft times its own call
+        assert [line["seconds"] for line in lines[:2]] == [12.3, 30.1]
         assert '"seconds": 12.3' in raw and '"seconds": 30.1' in raw
 
     def test_no_line_holds_a_request_id(self, tmp_path, monkeypatch):

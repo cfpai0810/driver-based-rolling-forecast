@@ -160,7 +160,10 @@ class Test10eItem2SlotsIsTheDefault:
         monkeypatch.setattr(config, "NUMBERS_MODE", default)
         client = fakes.RecordingClient(fakes.reply([fakes.text_block(SLOTTED)]))
         lines, _ = _live_check_run(client, tmp_path, monkeypatch)
-        assert [line["mode"] for line in lines] == ["figures", "slots"]
+        # Step 11: the redraft of the slots commentary follows the two
+        # calls, in slots mode, whatever the default
+        assert [line["mode"] for line in lines[:2]] == ["figures", "slots"]
+        assert lines[2]["call"] == "redraft (slots)" and lines[2]["mode"] == "slots"
         for request, mode in zip(client.requests, ("figures", "slots")):
             assert request["messages"][0]["content"] == _prompt(sample, mode).user
 

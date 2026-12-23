@@ -1,7 +1,8 @@
-"""The owner's live check (Step 10d): the app's model path on the sample,
-with the owner's own key, twice: in "figures" mode, then in "slots" mode.
+"""The owner's live check (Step 10d; Step 11): the app's model path on the
+sample, with the owner's own key, twice: in "figures" mode, then in "slots"
+mode; then one redraft of the slots commentary.
 
-    python scripts/live_check.py --expect-head <step10 head> --out <results.jsonl>
+    python scripts/live_check.py --expect-head <step11 head> --out <results.jsonl>
 
 It writes the base forecast's commentary, as python main.py does, through
 src/model_call.py, the one function that makes the app's model calls, from
@@ -16,12 +17,21 @@ app would show, filled in slots mode, or null for a failure) and the seconds
 the call took, to one decimal place (Step 9g). The slots line also gives the
 reply as the model wrote it (slotted_text), the slots that named no key
 (unknown_slots) and the digits typed outside a slot, those in a date or a
-period name left out (digits_outside_slots); each is null for a failure. It
+period name left out (digits_outside_slots); each is null for a failure.
+
+Then (Step 11) it asks for one redraft of the slots commentary, "redraft
+(slots)", with the note in REDRAFTS, as the page's Redraft with this note
+asks (streamlit_app/lib/redraft.py): the reply as the model wrote it is the
+draft, and the redraft is filled and checked as the first was. Its line also
+holds its note, its attribution flag (or null) and the SHA-256 of the draft
+it came from (parent_sha256); a slot in it that names no figure is never
+filled, and its line has the code unknown_slot and null text. A slots call
+that fails leaves no draft, so no redraft is asked for. It
 writes no key, no request id and no model text beyond what the app itself
 shows (a flag quotes the words it flags, as the app's box does). It writes
 nothing else, anywhere: no report, no CSV and no audit line.
 
-Before anything is sent it checks that the clone is on branch step10, at
+Before anything is sent it checks that the clone is on branch step11, at
 the head given, with no change to a tracked file; and that --out is outside
 the clone. The key is read from ANTHROPIC_API_KEY only, and no .env file is
 read. The client is built
@@ -44,8 +54,16 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 API_URL = "https://api.anthropic.com"
-BRANCH = "step10"
+BRANCH = "step11"
 APP = "P2"
+# The redraft call (Step 11): its name and its note, exactly
+REDRAFTS = [
+    ("redraft (slots)", "The October and November hires are for the new Madrid "
+                        "office, agreed at the September steering meeting."),
+]
+NOTE_BY = "The owner (live check)"
+# The page's code for a redraft whose slot names no figure
+UNKNOWN_SLOT = "unknown_slot"
 
 
 def _git(*args) -> str:
@@ -122,9 +140,43 @@ def _line(call, result, flags, input_files, text, seconds, mode="figures",
     }
 
 
+def _redraft_lines(client, prompt, draft, slotted, run_figures,
+                   input_files) -> list[dict]:
+    """The redraft of the slots commentary (Step 11), asked with its note
+    as the page asks, never retried: the slotted text goes in as the draft,
+    and the reply is filled and checked with check_filled, as the first
+    was. draft is the commentary as shown, which parent_sha256 names."""
+    from datetime import datetime, timezone
+    from src import figures, lineage, slots
+    from src.review_note import Note, attribution_flag
+    from streamlit_app.lib import redraft
+    lines = []
+    for call, said in REDRAFTS:
+        note = Note(NOTE_BY, said, datetime.now(timezone.utc))
+        _, _, result, seconds = redraft.ask(client, prompt.system, prompt.user,
+                                            slotted, note)
+        flags = text = filled = None
+        code = result.code
+        if result.ok:
+            filled = slots.fill(result.text, prompt.slots)
+            if filled.unknown:
+                code = UNKNOWN_SLOT          # never filled, never shown
+            else:
+                text = filled.text           # the redraft as shown
+                flags = figures.check_filled(filled, run_figures)
+        line = _line(call, result, flags, input_files, text, seconds,
+                     mode="slots", filled=filled)
+        line.update({"code": code, "note": note.text,
+                     "attribution": None if text is None else attribution_flag(text, note),
+                     "parent_sha256": lineage.text_sha256(draft)})
+        lines.append(line)
+    return lines
+
+
 def run(client, out: Path) -> list[dict]:
-    """The base commentary, in "figures" then "slots" mode, each line written
-    to out as its call ends. Returns the lines."""
+    """The base commentary, in "figures" then "slots" mode, then the redraft
+    of the slots commentary, each line written to out as its call ends.
+    Returns the lines."""
     from config import (ACTUALS_FILE, CUSTOMER_FILE, DRIVER_FILE, HEADCOUNT_FILE,
                         OPERATIONAL_FILE)
     from src import figures, slots
@@ -180,6 +232,12 @@ def run(client, out: Path) -> list[dict]:
         with open(out, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(line) + "\n")
         lines.append(line)
+        if mode == "slots" and text is not None:
+            for redrafted in _redraft_lines(client, prompt, text, filled.slotted,
+                                            run_figures, input_files):
+                with open(out, "a", encoding="utf-8", newline="\n") as fh:
+                    fh.write(json.dumps(redrafted) + "\n")
+                lines.append(redrafted)
     return lines
 
 

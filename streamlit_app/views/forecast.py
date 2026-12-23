@@ -30,7 +30,13 @@
 # reviewer's context, under the name in the Sign-off section. The note
 # belongs to the result it was written for, as a sign-off does, and is part
 # of what is signed: in the PDF and in that run's session audit row. It
-# never clears a flag, and it is read only once the result is signed.
+# never clears a flag, and it is read only once the result is signed. Under
+# it, "Redraft with this note" asks the model once for a new draft of the
+# commentary the reviewer would sign now, in the mode the first draft used
+# (lib/redraft.py): in slots mode the draft goes to the model as its slotted
+# text and the redraft is filled and checked as the first was. The reviewer
+# uses the redraft or keeps the current text before signing; every draft is
+# kept on the run's session audit row.
 # =============================================================================
 
 import hashlib
@@ -38,6 +44,7 @@ import html
 import json
 import math
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -62,7 +69,10 @@ from streamlit_app.lib.commentary import (
 )
 from streamlit_app.lib.cost import format_cost
 from streamlit_app.lib.errors import friendly_message, model_failure_message
-from streamlit_app.lib.audit import record_run, get_runs, add_signoff, keep_note
+from streamlit_app.lib.audit import (
+    record_run, get_runs, add_signoff, keep_note, keep_drafts,
+)
+from streamlit_app.lib import redraft
 from streamlit_app.lib.example_run import EXAMPLE
 from streamlit_app.lib.figure_box import figure_box_html
 from streamlit_app.lib.note_box import note_html
@@ -79,7 +89,8 @@ from src.signoff import (
     pdf_status_line, sign_off,
 )
 from src.review_note import (
-    NOTE_HEADING, NOTE_LIMIT, NOTE_MEANS, NOTE_SIGNED_REFUSAL, add_note,
+    CHOOSE_FIRST, NOTE_HEADING, NOTE_LIMIT, NOTE_MEANS, NOTE_SIGNED_REFUSAL,
+    add_note, diff_html,
 )
 
 from src.step1_data_loader import (
@@ -91,7 +102,7 @@ from src.step2_forecast_engine import (
 )
 from config import (
     ACTUALS_FILE, DRIVER_FILE, OPERATIONAL_FILE, HEADCOUNT_FILE,
-    CUSTOMER_FILE, CURRENCY_SYMBOL, REVENUE_ITEMS, COGS_ITEMS, OPEX_ITEMS,
+    CUSTOMER_FILE, CURRENCY_SYMBOL, REVENUE_ITEMS, COGS_ITEMS, OPEX_ITEMS, MODEL,
 )
 
 
@@ -419,11 +430,14 @@ _VALUE_LABELS = {
 # for, its stop reason, and its run (the run's audit row timestamp); since
 # Step 9, also the model that served it, the figure check's flags on it and
 # the input files the run read; since Step 10b, in slots mode, the reply as
-# the model wrote it, with the slots used and unknown (Filled.record())
+# the model wrote it, with the slots used and unknown (Filled.record());
+# since Step 11, the request (its prompts, its mode and the slots table) and
+# the call's seconds, for the drafts and a redraft's request
 _COMMENTARY_KEYS = ("_commentary_text", "_commentary_cost", "_commentary_fp",
                     "_commentary_stop", "_commentary_run", "_commentary_model",
                     "_commentary_flags", "_commentary_inputs",
-                    "_commentary_slots")
+                    "_commentary_slots", "_commentary_prompt",
+                    "_commentary_seconds")
 
 
 def _file_drivers():
@@ -702,6 +716,20 @@ _NOTE_FOR_KEY = "_note_for"
 _NOTE_TEXT_KEY = "_note_text"
 _NOTE_TEXT_FOR_KEY = "_note_text_for"
 _NOTE_REFUSAL_KEY = "_note_refusal"
+# Its drafts (Step 11): every draft of the result, the first included, as
+# lib/redraft.py builds them, the result they are for, and the last
+# redraft's failure code, shown once
+_DRAFTS_KEY = "_drafts"
+_DRAFTS_FOR_KEY = "_drafts_for"
+_REDRAFT_FAILED_KEY = "_redraft_failed"
+_REDRAFT_REFUSED_KEY = "_redraft_refused"    # why a press was refused, shown once
+# A slots-mode redraft that names a figure that does not exist: never
+# filled, never offered
+UNKNOWN_SLOT = "unknown_slot"
+# Under Redraft with this note, with no key in the sidebar
+NO_KEY_FOR_REDRAFT = "Paste your API key in the sidebar to ask for a redraft."
+DIFF_CAPTION = ("The changes from the current text: removed words are struck "
+                "through, added words are underlined.")
 
 _SIGNING_MEANS = (
     "Signing says you have read the result against the figures above. The "
@@ -807,6 +835,127 @@ def _keep_name():
     st.session_state[_NAME_KEY] = st.session_state.get(_REVIEWER_KEY, "")
 
 
+def _slotted(slotted):
+    """P2's own fields of a draft (Step 11): in slots mode, the text as the
+    model wrote it and its SHA-256; both None in figures mode."""
+    return {"slotted_text": slotted,
+            "slotted_sha256": None if slotted is None else lineage.text_sha256(slotted)}
+
+
+def _standing_drafts(result):
+    """The drafts of the result on screen: for a new result, one, the
+    run's. Run before the commentary is drawn."""
+    if st.session_state.get(_DRAFTS_FOR_KEY) != result:
+        prompt = st.session_state.get("_commentary_prompt") or {}
+        filled = st.session_state.get("_commentary_slots")
+        tok_in, tok_out = st.session_state.get("_commentary_cost", (0, 0))
+        st.session_state[_DRAFTS_KEY] = [redraft.first_draft(
+            st.session_state["_commentary_text"],
+            figures.flag_records(st.session_state.get("_commentary_flags", [])),
+            system=prompt.get("system", ""), user=prompt.get("user", ""),
+            model_asked=MODEL, model_served=st.session_state.get("_commentary_model"),
+            input_tokens=tok_in, output_tokens=tok_out,
+            seconds=st.session_state.get("_commentary_seconds"),
+            extra=_slotted(filled["slotted_text"] if filled else None))]
+        st.session_state[_DRAFTS_FOR_KEY] = result
+    return st.session_state[_DRAFTS_KEY]
+
+
+def _current(result):
+    """The current draft of the result on screen, the one shown, printed
+    and signed (the first, until a redraft is used); None with no
+    commentary."""
+    if result is None or st.session_state.get(_DRAFTS_FOR_KEY) != result:
+        return None
+    return redraft.current(st.session_state[_DRAFTS_KEY])
+
+
+def _redraft(result, note, client, check):
+    """One redraft of the current commentary with the note (Step 11), in
+    the first draft's mode, never retried. In slots mode the model is given
+    the slotted text, and its reply is filled and checked with check_filled,
+    as the first was; a slot that names no figure is never filled, and the
+    redraft is not offered. Returns the failure code, or None."""
+    drafts = st.session_state[_DRAFTS_KEY]
+    parent = redraft.current(drafts)
+    prompt = st.session_state.get("_commentary_prompt") or {}
+    in_slots = prompt.get("mode") == "slots"
+    system, user, reply, seconds = redraft.ask(
+        client, prompt.get("system", ""), prompt.get("user", ""),
+        parent["slotted_text"] if in_slots else parent["text"], note)
+    text = figure_check = outcome = None
+    extra = _slotted(None)
+    if reply.ok:
+        if in_slots:
+            filled = slots.fill(reply.text, prompt["slots"])
+            extra = _slotted(filled.slotted)
+            if filled.unknown:
+                outcome = UNKNOWN_SLOT
+            else:
+                text = filled.text
+                figure_check = figures.flag_records(check(text, filled))
+        else:
+            text = reply.text
+            figure_check = figures.flag_records(check(text, None))
+    entry = redraft.redraft_entry(
+        drafts, parent_text=parent["text"], note=note, system=system, user=user,
+        result=reply, seconds=seconds, text=text, figure_check=figure_check,
+        outcome=outcome, extra=extra)
+    drafts.append(entry)
+    keep_drafts(st.session_state.get("_commentary_run"), redraft.records(drafts))
+    return None if entry["text"] is not None else entry["outcome"]
+
+
+def _press_redraft(result, stale, client, check):
+    """Redraft with this note (on_click). It runs before the page is drawn,
+    as Sign off does, so the boxes below it keep what was typed in them. The
+    rule decides first: a press on a refused button is refused, and nothing
+    is sent. Then one call, never retried."""
+    drafts = st.session_state[_DRAFTS_KEY]
+    note = _note_for(result)
+    why = redraft.refusal(signed=_signed_for(result), note=note, drafts=drafts,
+                          stale=stale)
+    if why is None and redraft.waiting(drafts) is not None:
+        why = CHOOSE_FIRST
+    if why is None and client is None:
+        why = NO_KEY_FOR_REDRAFT
+    if why is not None:
+        st.session_state[_REDRAFT_REFUSED_KEY] = why
+        return
+    with st.spinner("Asking the model for a redraft..."):
+        st.session_state[_REDRAFT_FAILED_KEY] = _redraft(result, note, client, check)
+
+
+def _choose(n, use):
+    """Use the redraft, or Keep the current text (on_click). The choice is
+    never undone; a further redraft can be asked for, up to the limit."""
+    drafts = st.session_state[_DRAFTS_KEY]
+    redraft.choose(drafts, n, use)
+    keep_drafts(st.session_state.get("_commentary_run"), redraft.records(drafts))
+
+
+def _render_waiting():
+    """The redraft waiting for the reviewer's choice, as Redraft N (its
+    attempt): its text, its changes from the current text, its own box, and
+    Use the redraft or Keep the current text."""
+    drafts = st.session_state[_DRAFTS_KEY]
+    entry = redraft.waiting(drafts)
+    if entry is None:
+        return
+    st.markdown("#### Redraft {}".format(entry["n"] - 1))
+    _commentary_cards(entry["text"])
+    st.caption(DIFF_CAPTION)
+    st.markdown("<div class='sc-redraft-diff'>{}</div>".format(
+        diff_html(redraft.current(drafts)["text"], entry["text"]).replace("$", "&#36;")),
+        unsafe_allow_html=True)
+    st.markdown(figure_box_html(redraft.flags_of(entry)), unsafe_allow_html=True)
+    use, keep = st.columns(2)
+    use.button(redraft.USE, key="_use_redraft", type="primary", on_click=_choose,
+               args=(entry["n"], True))
+    keep.button(redraft.KEEP, key="_keep_text", on_click=_choose,
+                args=(entry["n"], False))
+
+
 def _signed_for(result):
     return (_SIGNED_KEY in st.session_state
             and st.session_state.get(_SIGNED_FOR_KEY) == result)
@@ -831,14 +980,18 @@ def _add_note(result, run):
     keep_note(run, note.record(), None if replaced is None else replaced.record())
 
 
-def _render_note(result):
+def _render_note(result, client=None, check=None, stale=False):
     """The Reviewer's note section for the live commentary (Step 11), under
     the commentary and its box: what a note is, the note that stands, then
-    the box to write one and Add note. The name is the Sign-off section's.
-    After sign-off the note is read only."""
+    the box to write one, Add note, and Redraft with this note, with the
+    redraft waiting for the reviewer's choice under it. The name is the
+    Sign-off section's. After sign-off the note is read only."""
     note = _standing_note(result)
     signed = _signed_for(result)
     refusal = st.session_state.pop(_NOTE_REFUSAL_KEY, None)
+    failed = st.session_state.pop(_REDRAFT_FAILED_KEY, None)
+    refused = st.session_state.pop(_REDRAFT_REFUSED_KEY, None)
+    drafts = _standing_drafts(result)
     st.markdown("#### " + NOTE_HEADING)
     st.markdown(NOTE_MEANS)
     if note is not None:
@@ -850,18 +1003,44 @@ def _render_note(result):
     st.button("Add note", key="_note_button", on_click=_add_note,
               args=(result, st.session_state.get("_commentary_run")),
               disabled=signed)
+    # The redraft (Step 11): offered while no redraft waits for a choice
+    if redraft.waiting(drafts) is None:
+        why = redraft.refusal(signed=signed, note=note, drafts=drafts, stale=stale)
+        if why is None and client is None:
+            why = NO_KEY_FOR_REDRAFT
+        st.button(redraft.BUTTON, key="_redraft_button", disabled=why is not None,
+                  on_click=_press_redraft, args=(result, stale, client, check))
+        if why is not None and why != NOTE_SIGNED_REFUSAL:
+            st.caption(why)
     if signed:
         st.caption(NOTE_SIGNED_REFUSAL)
-    if refusal:
-        st.warning(refusal)
+    for line in (refusal, refused):
+        if line:
+            st.warning(line)
+    if failed:
+        st.warning(model_failure_message(failed))
+        # The slots that name no figure, from the redraft as the model wrote it
+        unknown = None
+        if failed == UNKNOWN_SLOT and drafts[-1].get("slotted_text"):
+            unknown = slots.fill(drafts[-1]["slotted_text"], (
+                st.session_state.get("_commentary_prompt") or {}).get("slots", {})).unknown
+        if unknown:
+            st.caption("Named in the redraft, never filled: {}.".format(", ".join(
+                slots.UNKNOWN_MARKER.format(key) for key in unknown)))
+    _render_waiting()
 
 
 def _sign_off(result, run, outstanding):
     """The Sign off button (on_click, as in Project 6). The rule decides; the
     page keeps the sign-off and the result it was made for, and adds it to
-    that run's session audit row."""
+    that run's session audit row. A redraft waiting for the reviewer's
+    choice is chosen first (Step 11)."""
     if _inputs_changed():
         return    # a click after a driver changed: the button now waits
+    drafts = _standing_drafts(result)
+    if redraft.waiting(drafts) is not None:
+        st.session_state[_REFUSAL_KEY] = CHOOSE_FIRST
+        return
     signed, refusal = sign_off(
         st.session_state.get(_REVIEWER_KEY), st.session_state.get(_SIGN_KEY),
         already_signed=(_SIGNED_KEY in st.session_state
@@ -875,13 +1054,16 @@ def _sign_off(result, run, outstanding):
     # files, and the SHA-256 of the exact commentary signed; Step 11: and the
     # note that stands, or none
     note = _note_for(result)
+    current = redraft.current(drafts)
     record = signed.record(outstanding)
     record.update(lineage.signoff_links(
-        flags=figures.flag_records(st.session_state.get("_commentary_flags", [])),
+        flags=figures.flag_records(redraft.flags_of(current)),
         input_files_used=st.session_state.get("_commentary_inputs", {}),
-        signed_text=st.session_state.get("_commentary_text", ""),
+        signed_text=current["text"],
         note_text=None if note is None else note.text))
     record["reviewer_note"] = None if note is None else note.record()
+    record["drafts"] = redraft.records(drafts)
+    record["signed_draft"] = current["n"]
     add_signoff(run, record)
 
 
@@ -901,8 +1083,11 @@ def _pdf_button(pdf_bytes, signed, **layout):
 def _render_signoff(result, signed, outstanding, stale, pdf_bytes):
     """The Sign-off section, in Project 4's order: DRAFT with the boxes, the
     button and then the DRAFT PDF, or FINAL and read only, with the FINAL
-    PDF before the scope note."""
+    PDF before the scope note. While a redraft waits for the reviewer's
+    choice, Sign off is disabled with CHOOSE_FIRST (Step 11)."""
     refusal = st.session_state.pop(_REFUSAL_KEY, None)
+    drafts = _standing_drafts(result)
+    waiting = redraft.waiting(drafts) is not None
     st.markdown("#### Sign-off")
     st.markdown(_SIGNING_MEANS)
 
@@ -923,8 +1108,9 @@ def _render_signoff(result, signed, outstanding, stale, pdf_bytes):
                               in enumerate(outstanding, start=1)))
     else:
         st.markdown("Nothing is outstanding.")
-    # Step 9b: the summary lists every flag the figure check raised
-    st.markdown(figure_box_html(st.session_state.get("_commentary_flags", [])),
+    # Step 9b: the summary lists every flag the figure check raised, on the
+    # current commentary (Step 11)
+    st.markdown(figure_box_html(redraft.flags_of(redraft.current(drafts))),
                 unsafe_allow_html=True)
     if _NAME_KEY in st.session_state:
         st.session_state[_REVIEWER_KEY] = st.session_state[_NAME_KEY]
@@ -933,9 +1119,11 @@ def _render_signoff(result, signed, outstanding, stale, pdf_bytes):
     st.button("Sign off", key="_signoff_button", type="primary",
               on_click=_sign_off,
               args=(result, st.session_state.get("_commentary_run"), outstanding),
-              disabled=stale)
+              disabled=stale or waiting)
     if stale:
         st.caption(STALE_CAPTION)
+    if waiting:
+        st.caption(CHOOSE_FIRST)
     st.caption(SCOPE_NOTE)
     if refusal:
         st.warning(refusal)
@@ -1190,19 +1378,35 @@ with _tab_run:
 
     _live_client = st.session_state.get("live_client")
     _has_commentary = "_commentary_text" in st.session_state
+    _now = None     # the current draft (Step 11), with commentary on screen
 
     if _has_commentary:
-        _commentary_cards(st.session_state["_commentary_text"])
+        _live = _live_result(pnl_df, flags)
+        _standing_drafts(_live)
+        _now = _current(_live)
+        # The current commentary: the first draft's, until a redraft is used
+        _commentary_cards(_now["text"])
         if st.session_state.get("_commentary_slots"):
             # Step 10b: the text was written in slots and filled by Python
             st.caption(slots.FILLED_LINE)
-        st.markdown(figure_box_html(st.session_state.get("_commentary_flags", [])),
-                    unsafe_allow_html=True)
+        st.markdown(figure_box_html(redraft.flags_of(_now)), unsafe_allow_html=True)
         _tok_in, _tok_out = st.session_state["_commentary_cost"]
         st.caption(format_cost(_tok_in, _tok_out,
                                model=st.session_state.get("_commentary_model")))
-        # Step 11: the reviewer's note on this commentary
-        _render_note(_live_result(pnl_df, flags))
+        _r_overrides = (st.session_state.get("_adj_overrides")
+                        if st.session_state.get("_adjusted") else None)
+        _r_drivers = _effective_drivers(_load_data()[1], _r_overrides)
+        _r_sens = _sensitivity(_r_overrides)
+
+        def _check(text, filled):
+            """A redraft's figure check: the run's own figures, as the
+            first draft was checked (Step 11)."""
+            return _figure_flags(
+                text, full_df, pnl_df, driver_detail, _r_drivers, flags,
+                last_actual, forecast_periods, sensitivity=_r_sens, filled=filled)
+
+        # Step 11: the reviewer's note on this commentary, and the redraft
+        _render_note(_live, _live_client, _check, _inputs_changed())
     elif _live_client is not None:
         if st.button("Write commentary", type="primary"):
             with st.spinner("Generating commentary..."):
@@ -1221,8 +1425,10 @@ with _tab_run:
                         sensitivity=_sens, mode=slots.numbers_mode(),
                     )
                     # The one model call (src/model_call.py, Step 9a)
+                    _started = time.monotonic()
                     _result = call_model(_live_client, system=_prompt.system,
                                          user=_prompt.user)
+                    _seconds = round(time.monotonic() - _started, 1)
                     if not _result.ok:
                         # A failure code, a refusal, a reply cut off or one
                         # with no text: one plain line, and no model text
@@ -1248,6 +1454,11 @@ with _tab_run:
                         st.session_state["_commentary_flags"] = _checked
                         st.session_state["_commentary_inputs"] = _inputs
                         st.session_state["_commentary_fp"] = _fp
+                        # The request and its seconds (Step 11)
+                        st.session_state["_commentary_prompt"] = {
+                            "system": _prompt.system, "user": _prompt.user,
+                            "mode": _prompt.mode, "slots": _prompt.slots}
+                        st.session_state["_commentary_seconds"] = _seconds
                         _ah, _dh = compute_data_hashes()
                         _row = record_run(
                             eff_drivers_df=_eff_drivers,
@@ -1280,7 +1491,8 @@ with _tab_run:
     # ---- Review status ----------------------------------------------------
 
     _stop_reason = st.session_state.get("_commentary_stop")
-    _cmnt_text = st.session_state.get("_commentary_text", "")
+    _cmnt_text = (_now["text"] if _now is not None
+                  else st.session_state.get("_commentary_text", ""))
     _reasons = _review_reasons(
         flags, _stop_reason, _cmnt_text, _has_commentary,
     )
@@ -1308,7 +1520,8 @@ with _tab_run:
     _cur_overrides = (st.session_state.get("_adj_overrides")
                       if st.session_state.get("_adjusted") else None)
     _dl_drivers = _effective_drivers(_load_data()[1], _cur_overrides)
-    _dl_commentary = st.session_state.get("_commentary_text")
+    _dl_commentary = (_now["text"] if _now is not None
+                      else st.session_state.get("_commentary_text"))
     _dl_tok = st.session_state.get("_commentary_cost", (0, 0))
 
     # The result on screen and the sign-off that stands for it, if any: the
@@ -1326,9 +1539,12 @@ with _tab_run:
             headcount_df=_headcount_df, customer_df=_customer_df,
             status_line=pdf_status_line(_signed),
             model=st.session_state.get("_commentary_model"),
-            figure_flags=st.session_state.get("_commentary_flags"),
+            figure_flags=(redraft.flags_of(_now) if _now is not None
+                          else st.session_state.get("_commentary_flags")),
             input_files=st.session_state.get("_commentary_inputs"),
             note=_note,
+            earlier=(redraft.earlier(st.session_state[_DRAFTS_KEY], _now["n"])
+                     if _now is not None else None),
         )
     except Exception as exc:
         # A PDF that cannot be built must not take the CSV download with it

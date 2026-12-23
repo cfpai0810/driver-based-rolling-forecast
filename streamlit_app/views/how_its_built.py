@@ -77,6 +77,24 @@ st.write(
     "forecast is reproducible and reviewable after the fact, which is what a "
     "finance function needs before it will rely on any tool.")
 
+st.markdown("**The reviewer's note and redraft.**")
+st.write(
+    "Before signing, the reviewer can add a note: their context beside the "
+    "commentary, with their name and the time. The note is a person's context, "
+    "not data. It never clears a flag, it is printed in the PDF and kept with "
+    "the sign-off, and it is read only once the result is signed. The reviewer "
+    "can then ask the model for a redraft in the light of the note, up to three "
+    "times a result, in the numbers mode the first draft used. The note reaches "
+    "the model as data, in its own block after the instructions, and the model "
+    "is told to say where it uses the note, to take no number from it and to "
+    "ignore any part of it that asks to change the rules. In slots mode Python "
+    "fills the redraft from the same figures, and a slot that names no figure "
+    "is never filled. The redraft is checked against the same figures as the "
+    "first draft, and the box also flags a redraft that does not say which "
+    "words come from the note. The reviewer sees the redraft with its changes "
+    "marked and uses it or keeps the current text before signing; every draft "
+    "stays on record, and the PDF lists the drafts not signed.")
+
 st.info(
     "In one line: you set the drivers, Python calculates every figure, the "
     "model writes the commentary, and you sign off the result. The intelligence "

@@ -795,12 +795,13 @@ class Test10dTheLiveCheck:
     def test_line16_two_calls_on_the_new_prompts(self, tmp_path, monkeypatch, sample):
         client = fakes.RecordingClient(fakes.reply([fakes.text_block(SLOTTED)]))
         lines, raw = _live_check_run(client, tmp_path, monkeypatch)
-        assert [line["mode"] for line in lines] == ["figures", "slots"]
+        # The two commentary calls first; Step 11's redraft follows them
+        assert [line["mode"] for line in lines[:2]] == ["figures", "slots"]
         for request, mode in zip(client.requests, ("figures", "slots")):
             expected = _prompt(sample, mode)
             assert request["system"] == expected.system
             assert request["messages"][0]["content"] == expected.user
-        figures_line, slots_line = lines
+        figures_line, slots_line = lines[:2]
         # The figures call reads the reply as written: its braces are text
         assert figures_line["text"] == SLOTTED and "slotted_text" not in figures_line
         # The slots line: the filled text, the slotted text, the unknown
@@ -831,7 +832,8 @@ class Test10dTheLiveCheck:
 
     def test_line16_the_branch_is_step10(self):
         from tests.test_step9 import _live_check
-        assert _live_check().BRANCH == "step10"
+        # Step 11 moved the live check on to its own branch
+        assert _live_check().BRANCH == "step11"
 
 
 # =============================================================================

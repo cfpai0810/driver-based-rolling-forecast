@@ -47,7 +47,7 @@ from config import (
 from streamlit_app.lib.driver_menu import METHOD_LABEL
 from src import figures, lineage
 from src.hashing import file_sha256
-from src.review_note import NOTE_HEADING
+from src.review_note import EARLIER_HEADING, NOTE_HEADING
 from src.signoff import pdf_name
 
 REVENUE_ITEMS_LOCAL = REVENUE_ITEMS
@@ -1136,7 +1136,8 @@ def build_pdf_bytes(full_df, pnl_df, drivers_df, flags,
                     last_actual, forecast_periods,
                     commentary=None, tok_in=0, tok_out=0,
                     headcount_df=None, customer_df=None, status_line=None,
-                    *, model=None, figure_flags=None, input_files=None, note=None):
+                    *, model=None, figure_flags=None, input_files=None, note=None,
+                    earlier=None):
     """Build the forecast PDF and return its bytes.
 
     Shared builder used by both the CLI (write_pdf) and the web app.
@@ -1156,7 +1157,10 @@ def build_pdf_bytes(full_df, pnl_df, drivers_df, flags,
 
     Step 11: note, when given, is the reviewer's note on the web app's live
     commentary (src/review_note.py's Note), printed after the key risks, in
-    the DRAFT and the FINAL PDF alike.
+    the DRAFT and the FINAL PDF alike. commentary and figure_flags are then
+    the text the reviewer signs (or would sign now) and its flags; earlier,
+    when it lists any, is every other draft (lib/redraft.py's earlier),
+    printed after the note under EARLIER_HEADING, each marked not signed.
     """
     import io
 
@@ -1305,6 +1309,26 @@ def build_pdf_bytes(full_df, pnl_df, drivers_df, flags,
         story.append(Spacer(1, 0.1 * cm))
         story.append(Paragraph(pdf_text(pdf_name(note.line)), S_NOTE_LINE))
         story.append(Spacer(1, 0.35 * cm))
+
+    # 8a2. The drafts not signed (Step 11): each draft's label and "not
+    # signed", its text, then its flags, or the line that says nothing was
+    # flagged
+    if has_commentary and earlier:
+        story.append(_section_header(EARLIER_HEADING.upper()))
+        story.append(Spacer(1, 0.2 * cm))
+        for item in earlier:
+            story.append(Paragraph("<b>{}</b>, {}".format(
+                pdf_text(item["label"]), pdf_text(item["status"])), S_BODY))
+            story.append(Spacer(1, 0.1 * cm))
+            for para in clean_markdown(item["text"]).split("\n\n"):
+                if para.strip():
+                    # clean_markdown has escaped the text already
+                    story.append(Paragraph(
+                        para.strip().replace("\n", "<br/>"), S_META))
+                    story.append(Spacer(1, 0.1 * cm))
+            for line in item["flags"] or [figures.NOTHING_TO_FLAG]:
+                story.append(Paragraph(pdf_text(line), S_META))
+            story.append(Spacer(1, 0.3 * cm))
 
     # 8b. The figure check on the commentary (Step 9b)
     if has_commentary:

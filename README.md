@@ -263,6 +263,18 @@ asked with and the hash of its request), and the sign-off keeps
 `signed_draft`, the draft signed. The PDF prints the text signed, then the
 note, then any other draft under "Earlier drafts (not signed)".
 
+Step 11c, after the reviewer's verdict. A note replaced after a redraft was
+asked with it puts one more line in the box of that text, the current one or
+a redraft waiting: "The text was redrafted with an earlier note, since
+replaced. The note shown is not the one it used." Signing acknowledges it
+with the other flags, and the PDF prints it; it goes when the note it used is
+put back word for word, and a first draft never has it. The cost line under
+the commentary, the tokens and cost in the session audit list and the PDF's
+cover count every call made for the result: the first and each redraft, a
+failed one included. The row's own `tokens_in`, `tokens_out` and `cost` stay
+the first call's, since `drafts` holds the rest. A tab in a note becomes one
+space, so words pasted from a spreadsheet stay apart.
+
 The rule, its messages and the redraft are `src/review_note.py` and
 `streamlit_app/lib/redraft.py`, the same bytes in all five projects of the
 series, with their tests. The live check asks for one redraft of its slots
@@ -429,7 +441,7 @@ so any run is fully reproducible.
 ## Test suite
 
 <!-- test-count: written by tests/conftest.py after a full, passing run, from generated/test_counts.json; never typed -->
-The suite has **799 tests**, counted by its last full, passing run (`generated/test_counts.json`).
+The suite has **823 tests**, counted by its last full, passing run (`generated/test_counts.json`).
 <!-- /test-count -->
 
 The suite blocks every connection that leaves this machine, including during

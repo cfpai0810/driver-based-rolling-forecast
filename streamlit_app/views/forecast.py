@@ -67,7 +67,7 @@ from streamlit_app.lib.charts import build_forecast_chart
 from streamlit_app.lib.commentary import (
     forecast_fingerprint, parse_sections, section_to_html,
 )
-from streamlit_app.lib.cost import format_cost
+from streamlit_app.lib.cost import estimate_cost, format_cost
 from streamlit_app.lib.errors import friendly_message, model_failure_message
 from streamlit_app.lib.audit import (
     record_run, get_runs, add_signoff, keep_note, keep_drafts,
@@ -870,6 +870,18 @@ def _current(result):
     return redraft.current(st.session_state[_DRAFTS_KEY])
 
 
+def _all_tokens(now):
+    """(input, output) tokens of the commentary on screen: the first call's,
+    with every redraft attempt's added, failures included (Step 11c). now is
+    the current draft (_current), None with no commentary on screen: then
+    only the first call's, or (0, 0)."""
+    tok_in, tok_out = st.session_state.get("_commentary_cost", (0, 0))
+    if now is None:
+        return tok_in, tok_out
+    more_in, more_out = redraft.redraft_tokens(st.session_state[_DRAFTS_KEY])
+    return tok_in + more_in, tok_out + more_out
+
+
 def _redraft(result, note, client, check):
     """One redraft of the current commentary with the note (Step 11), in
     the first draft's mode, never retried. In slots mode the model is given
@@ -934,10 +946,12 @@ def _choose(n, use):
     keep_drafts(st.session_state.get("_commentary_run"), redraft.records(drafts))
 
 
-def _render_waiting():
+def _render_waiting(note):
     """The redraft waiting for the reviewer's choice, as Redraft N (its
     attempt): its text, its changes from the current text, its own box, and
-    Use the redraft or Keep the current text."""
+    Use the redraft or Keep the current text. note is the note that stands:
+    the box adds the earlier-note flag once the note the redraft was asked
+    with is replaced (Step 11c)."""
     drafts = st.session_state[_DRAFTS_KEY]
     entry = redraft.waiting(drafts)
     if entry is None:
@@ -948,7 +962,7 @@ def _render_waiting():
     st.markdown("<div class='sc-redraft-diff'>{}</div>".format(
         diff_html(redraft.current(drafts)["text"], entry["text"]).replace("$", "&#36;")),
         unsafe_allow_html=True)
-    st.markdown(figure_box_html(redraft.flags_of(entry)), unsafe_allow_html=True)
+    st.markdown(figure_box_html(redraft.flags_shown(entry, note)), unsafe_allow_html=True)
     use, keep = st.columns(2)
     use.button(redraft.USE, key="_use_redraft", type="primary", on_click=_choose,
                args=(entry["n"], True))
@@ -1027,7 +1041,7 @@ def _render_note(result, client=None, check=None, stale=False):
         if unknown:
             st.caption("Named in the redraft, never filled: {}.".format(", ".join(
                 slots.UNKNOWN_MARKER.format(key) for key in unknown)))
-    _render_waiting()
+    _render_waiting(note)
 
 
 def _sign_off(result, run, outstanding):
@@ -1057,7 +1071,7 @@ def _sign_off(result, run, outstanding):
     current = redraft.current(drafts)
     record = signed.record(outstanding)
     record.update(lineage.signoff_links(
-        flags=figures.flag_records(redraft.flags_of(current)),
+        flags=figures.flag_records(redraft.flags_shown(current, note)),
         input_files_used=st.session_state.get("_commentary_inputs", {}),
         signed_text=current["text"],
         note_text=None if note is None else note.text))
@@ -1110,7 +1124,8 @@ def _render_signoff(result, signed, outstanding, stale, pdf_bytes):
         st.markdown("Nothing is outstanding.")
     # Step 9b: the summary lists every flag the figure check raised, on the
     # current commentary (Step 11)
-    st.markdown(figure_box_html(redraft.flags_of(redraft.current(drafts))),
+    st.markdown(figure_box_html(redraft.flags_shown(redraft.current(drafts),
+                                                    _note_for(result))),
                 unsafe_allow_html=True)
     if _NAME_KEY in st.session_state:
         st.session_state[_REVIEWER_KEY] = st.session_state[_NAME_KEY]
@@ -1389,8 +1404,10 @@ with _tab_run:
         if st.session_state.get("_commentary_slots"):
             # Step 10b: the text was written in slots and filled by Python
             st.caption(slots.FILLED_LINE)
-        st.markdown(figure_box_html(redraft.flags_of(_now)), unsafe_allow_html=True)
-        _tok_in, _tok_out = st.session_state["_commentary_cost"]
+        st.markdown(figure_box_html(redraft.flags_shown(_now, _note_for(_live))),
+                    unsafe_allow_html=True)
+        # Every call's tokens: the first and each redraft attempt's (Step 11c)
+        _tok_in, _tok_out = _all_tokens(_now)
         st.caption(format_cost(_tok_in, _tok_out,
                                model=st.session_state.get("_commentary_model")))
         _r_overrides = (st.session_state.get("_adj_overrides")
@@ -1522,7 +1539,7 @@ with _tab_run:
     _dl_drivers = _effective_drivers(_load_data()[1], _cur_overrides)
     _dl_commentary = (_now["text"] if _now is not None
                       else st.session_state.get("_commentary_text"))
-    _dl_tok = st.session_state.get("_commentary_cost", (0, 0))
+    _dl_tok = _all_tokens(_now)
 
     # The result on screen and the sign-off that stands for it, if any: the
     # PDF prints its status line, DRAFT or FINAL
@@ -1539,7 +1556,7 @@ with _tab_run:
             headcount_df=_headcount_df, customer_df=_customer_df,
             status_line=pdf_status_line(_signed),
             model=st.session_state.get("_commentary_model"),
-            figure_flags=(redraft.flags_of(_now) if _now is not None
+            figure_flags=(redraft.flags_shown(_now, _note) if _now is not None
                           else st.session_state.get("_commentary_flags")),
             input_files=st.session_state.get("_commentary_inputs"),
             note=_note,
@@ -1604,11 +1621,14 @@ with _tab_run:
             _audit_cols = st.columns(3)
             _audit_cols[0].metric("Fingerprint", _run["fingerprint"])
             if _run["has_commentary"] and _run["cost"]:
-                _audit_cols[1].metric(
-                    "Tokens", "{:,}".format(
-                        _run["tokens_in"] + _run["tokens_out"]))
-                _audit_cols[2].metric(
-                    "Cost (est.)", "EUR {:.4f}".format(_run["cost"]["eur"]))
+                # Every call's tokens, the redrafts' added (Step 11c); the
+                # row's own tokens_in, tokens_out and cost stay the first call's
+                _more_in, _more_out = redraft.redraft_tokens(_run.get("drafts") or [])
+                _all_in = _run["tokens_in"] + _more_in
+                _all_out = _run["tokens_out"] + _more_out
+                _audit_cols[1].metric("Tokens", "{:,}".format(_all_in + _all_out))
+                _audit_cols[2].metric("Cost (est.)", "EUR {:.4f}".format(
+                    estimate_cost(_all_in, _all_out, model=_run["model"])["eur"]))
             st.caption("Actuals hash: {}".format(_run["actuals_hash"][:30]))
             st.caption("Driver hash: {}".format(_run["driver_hash"][:30]))
             if _run["requires_review"]:
